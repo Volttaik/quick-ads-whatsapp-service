@@ -128,11 +128,35 @@ function isAuthed(request) {
   return Boolean(token) && !revokedTokens.has(token) && validToken(token);
 }
 
+function hostVariants(value) {
+  const host = String(value || '').split(',')[0].trim().toLowerCase();
+  if (!host) return [];
+  return [host, host.replace(/:(80|443)$/, '')];
+}
+
+function trustedHosts(request) {
+  const hosts = new Set([
+    ...hostVariants(request.headers['x-forwarded-host']),
+    ...hostVariants(request.headers.host),
+  ]);
+  if (config.publicUrl) {
+    try {
+      hosts.add(new URL(config.publicUrl).host.toLowerCase());
+    } catch {
+      // A malformed PUBLIC_URL is ignored; the request headers still apply.
+    }
+  }
+  return hosts;
+}
+
 function sameOrigin(request) {
   const origin = request.headers.origin;
   if (!origin) return true;
   try {
-    return new URL(origin).host === request.headers.host;
+    // Railway (and other TLS-terminating proxies) may forward a Host that
+    // differs from the browser's origin; the public host is in X-Forwarded-Host
+    // and/or PUBLIC_URL, so any of them may match.
+    return trustedHosts(request).has(new URL(origin).host.toLowerCase().replace(/:(80|443)$/, ''));
   } catch {
     return false;
   }
@@ -196,6 +220,15 @@ export function createOwnerServer({ connection, processor, client, audience }) {
           return;
         }
         if (!sameOrigin(request)) {
+          logger.warn(
+            {
+              origin: request.headers.origin,
+              host: request.headers.host,
+              forwardedHost: request.headers['x-forwarded-host'],
+              publicUrl: config.publicUrl,
+            },
+            'owner login rejected for cross-origin request',
+          );
           sendJson(response, 403, { error: 'Cross-origin request rejected.' });
           return;
         }
