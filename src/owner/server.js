@@ -477,6 +477,9 @@ export function createOwnerServer({ connection, processor, client, audience }) {
           dailyAdLimit: Number(body.dailyAdLimit),
           weeklyAdLimit: Number(body.weeklyAdLimit),
           batchSize: Number(body.batchSize),
+          minSpacingHours: Number(body.minSpacingHours),
+          hourlySendLimit: Number(body.hourlySendLimit),
+          dailySendLimit: Number(body.dailySendLimit),
         });
         sendJson(response, 200, { ok: true, settings: settings.settings || null });
         return;

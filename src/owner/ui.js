@@ -525,11 +525,14 @@ export function dashboardPage({ publicUrl = '' } = {}) {
 
         <section class="panel ops-panel" id="settings-panel">
           <div class="panel-head" style="padding:0"><div><p class="eyebrow">Distribution controls</p><h3>Frequency safeguards</h3></div><span id="auto-state" class="badge">OFF</span></div>
-          <p class="sub" style="margin-top:10px">Auto Approve is off by default. When off, new opt-ins and groups wait for review. The engine never overrides consent, STOP or frequency limits.</p>
+          <p class="sub" style="margin-top:10px">Auto Approve is off by default. When off, new opt-ins and groups wait for review. The engine never overrides STOP, spacing, per-recipient or global send limits.</p>
           <div class="field-row">
             <label class="field">Ads / recipient / day<input id="daily-limit" type="number" min="0" max="10" step="1"></label>
             <label class="field">Ads / rolling 7 days<input id="weekly-limit" type="number" min="1" max="20" step="1"></label>
             <label class="field">Engine batch floor<input id="batch-size" type="number" min="1" max="100" step="1"></label>
+            <label class="field">Minimum gap between ads (hours)<input id="min-spacing" type="number" min="1" max="168" step="1"></label>
+            <label class="field">Global sends / hour<input id="hourly-limit" type="number" min="5" max="300" step="1"></label>
+            <label class="field">Global sends / day<input id="daily-limit-global" type="number" min="50" max="2000" step="1"></label>
           </div>
           <div class="control-row"><button id="save-settings" class="primary small" type="button">Save controls</button></div>
           <div id="settings-note" class="note" hidden></div>

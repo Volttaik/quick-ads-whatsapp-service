@@ -12,6 +12,18 @@ export function errorMessage(error) {
   return String(error || 'Unknown error');
 }
 
+export function isRateLimitError(error) {
+  const message = errorMessage(error).toLowerCase();
+  if (
+    ['rate limit', 'ratelimit', 'too many', 'slow down', 'temporarily blocked', 'spam', '429'].some(
+      (needle) => message.includes(needle),
+    )
+  ) {
+    return true;
+  }
+  return Number(error?.output?.statusCode || error?.statusCode || error?.status) === 429;
+}
+
 export function isPermanentWhatsAppError(error) {
   const message = errorMessage(error).toLowerCase();
   if (

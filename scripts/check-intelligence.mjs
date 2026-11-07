@@ -76,7 +76,7 @@ assert.equal(small.plan.addresses.length, small.plan.batchSize);
 assert.equal(new Set(small.plan.addresses).size, small.plan.batchSize, 'Selected candidates must be unique');
 assert.equal(small.plan.decision.exclusionReasons.alreadyReceived, 0);
 assert.match(small.plan.decision.headline, /Selected \d+ of 100/);
-assert.ok(small.plan.decision.reasons.some((reason) => /consent, approval, duplicate and frequency/.test(reason)));
+assert.ok(small.plan.decision.reasons.some((reason) => /STOP, duplicate, spacing and frequency/.test(reason)));
 assert.ok(
   small.plan.decision.reasons.some((reason) => /campaign category/.test(reason)),
   'Relevance reason must be explainable',

@@ -51,7 +51,10 @@ export const config = {
   dataDir,
   authDir: path.resolve(process.env.WHATSAPP_AUTH_DIR || path.join(dataDir, 'auth')),
   logLevel: process.env.LOG_LEVEL || 'info',
-  messageDelayMs: positiveInt('MESSAGE_DELAY_MS', 2500),
+  // Cold WhatsApp outreach is the highest ban risk. A slow base gap plus
+  // random jitter is deliberate; faster values are not safe defaults.
+  messageDelayMs: positiveInt('MESSAGE_DELAY_MS', 8000),
+  messageJitterMs: positiveInt('MESSAGE_JITTER_MS', 3000),
   // First contact: introduction, then the advertisement 3-5 seconds later.
   introDelayMs: Math.min(5000, Math.max(3000, positiveInt('FIRST_CONTACT_DELAY_MS', 4000))),
   // Larger campaigns are spread over batches; a deferred batch resumes after

@@ -210,6 +210,7 @@ export class DistributionIntelligence {
     reached = 0,
     dailyQuota = 0,
     dailyRemaining = null,
+    globalRemaining = null,
     candidateCount = 0,
     eligibleCandidates = [],
     excluded = {},
@@ -235,10 +236,20 @@ export class DistributionIntelligence {
     // its package and daily capacity when the remaining time requires it.
     const adaptiveTarget = Math.ceil(Math.max(configuredBatch, pacing) * healthFactor);
     const dailyCap = dailyRemaining === null ? Number.POSITIVE_INFINITY : Math.max(0, Number(dailyRemaining));
+    const globalCap =
+      globalRemaining === null || globalRemaining === undefined
+        ? Number.POSITIVE_INFINITY
+        : Math.max(0, Number(globalRemaining));
     const candidateLimit = Math.max(0, Number(eligibleCandidates.length) || 0);
     const batchSize = Math.max(
       0,
-      Math.min(candidateLimit, dailyCap, packageMax, Number.isFinite(adaptiveTarget) ? adaptiveTarget : candidateLimit),
+      Math.min(
+        candidateLimit,
+        dailyCap,
+        globalCap,
+        packageMax,
+        Number.isFinite(adaptiveTarget) ? adaptiveTarget : candidateLimit,
+      ),
     );
 
     const category = String(submission?.category || '').trim();
@@ -306,6 +317,11 @@ export class DistributionIntelligence {
       if (excludedCounts.ineligible) parts.push(`${excludedCounts.ineligible} not eligible`);
       reasons.push(`Excluded ${excludedTotal}: ${parts.join(', ')}.`);
     }
+    if (Number.isFinite(globalCap) && globalCap < candidateLimit) {
+      reasons.push(
+        `${candidateLimit - globalCap} held back by the global hourly/daily send ceiling.`,
+      );
+    }
     if (batchSize > 0) {
       reasons.push(
         `Selected ${batchSize} for this batch using relevance, recency and a stable tie-break.`,
@@ -353,6 +369,7 @@ export class DistributionIntelligence {
       batchSize,
       dailyQuota,
       dailyRemaining: Number.isFinite(dailyCap) ? dailyCap : null,
+      globalRemaining: Number.isFinite(globalCap) ? globalCap : null,
       configuredBatch,
       adaptiveTarget,
       packageMax,

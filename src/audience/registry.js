@@ -19,6 +19,9 @@ export class AudienceRegistry {
       dailyAdLimit: 1,
       weeklyAdLimit: 3,
       batchSize: 20,
+      minSpacingHours: 48,
+      hourlySendLimit: 40,
+      dailySendLimit: 600,
     };
     this.loading = null;
     this.lastError = '';

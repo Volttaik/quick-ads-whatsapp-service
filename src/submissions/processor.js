@@ -7,7 +7,7 @@ import { RateLimiter } from '../queue/rate-limiter.js';
 import { IntroLedger } from '../distribution/intro-ledger.js';
 import { MessageSender } from '../distribution/sender.js';
 import { DistributionIntelligence } from '../intelligence/engine.js';
-import { errorMessage, isPermanentWhatsAppError } from '../utils/errors.js';
+import { errorMessage, isPermanentWhatsAppError, isRateLimitError } from '../utils/errors.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const MAX_TRACKED_MESSAGES = 2000;
@@ -41,7 +41,7 @@ export class SubmissionProcessor {
     this.audience = audience;
     this.workerId = `${os.hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
     this.intelligence = new DistributionIntelligence({ batchIntervalMs: config.batchIntervalMs });
-    this.limiter = new RateLimiter(config.messageDelayMs);
+    this.limiter = new RateLimiter(config.messageDelayMs, config.messageJitterMs);
     this.timer = null;
     this.busy = false;
     this.stopping = false;
@@ -330,6 +330,11 @@ export class SubmissionProcessor {
     const performance = submission.campaign?.performance || {};
     const attempted = (Number(performance.sent) || 0) + (Number(performance.failed) || 0);
     const failureRate = attempted > 0 ? (Number(performance.failed) || 0) / attempted : 0;
+    const capacity = gate.capacity || null;
+    const globalRemaining = capacity
+      ? Math.min(Number(capacity.hourlyRemaining) || 0, Number(capacity.dailyRemaining) || 0)
+      : null;
+    const capacityPaused = globalRemaining !== null && globalRemaining <= 0;
     const plan = this.intelligence.plan({
       submission,
       campaign,
@@ -337,6 +342,7 @@ export class SubmissionProcessor {
       reached: Number(campaign?.uniqueReached) || 0,
       dailyQuota: Number(campaign?.dailyQuota) || 0,
       dailyRemaining,
+      globalRemaining,
       candidateCount: candidateRecipients.length,
       eligibleCandidates,
       excluded: gate.excluded,
@@ -405,6 +411,8 @@ export class SubmissionProcessor {
     const results = [];
     let media = null;
     let fatal = '';
+    let rateLimited = false;
+    let consecutiveFailures = 0;
 
     try {
       if (submission.media?.url) {
@@ -455,9 +463,23 @@ export class SubmissionProcessor {
         if (!(await this.limiter.wait(() => this.leaseLost || this.stopping))) break;
 
         const result = await this.deliver(submission, destination, media);
-        if (result.status === 'sent') this.intelligence.recordDispatch(destination);
-        else if (result.status === 'failed') this.intelligence.recordFailure(destination, result.error);
-        else this.intelligence.recordSkipped();
+        if (result.status === 'sent') {
+          consecutiveFailures = 0;
+          this.intelligence.recordDispatch(destination);
+        } else if (result.status === 'failed') {
+          this.intelligence.recordFailure(destination, result.error);
+          consecutiveFailures += 1;
+          if (isRateLimitError(result.error) || consecutiveFailures >= 3) {
+            rateLimited = true;
+            this.recordError('WhatsApp signalled rate limiting or repeated failures; pausing this batch.');
+            this.intelligence.setPhase('paused', 'WhatsApp rate limiting detected; the rest of this batch is paused.');
+            results.push(result);
+            this.current.processed += 1;
+            break;
+          }
+        } else {
+          this.intelligence.recordSkipped();
+        }
         results.push(result);
         this.recentDestinations.unshift(result);
         this.recentDestinations = this.recentDestinations.slice(0, 30);
@@ -504,7 +526,7 @@ export class SubmissionProcessor {
     const deferred =
       !targetMet &&
       !campaignExpired &&
-      (destinations.length === 0 || failed < destinations.length);
+      (rateLimited || destinations.length === 0 || failed < destinations.length);
     const outcome = campaignExpired
       ? 'published'
       : deferred
@@ -521,9 +543,13 @@ export class SubmissionProcessor {
     const deferSeconds =
       dailyRemaining !== null && dailyRemaining <= 0
         ? secondsUntilUtcMidnight()
-        : frequencyPaused && sent === 0
-          ? 3600
-          : Math.max(15, Math.round(config.batchIntervalMs / 1000));
+        : rateLimited
+          ? 1800
+          : capacityPaused
+            ? 900
+            : frequencyPaused && sent === 0
+              ? 3600
+              : Math.max(15, Math.round(config.batchIntervalMs / 1000));
 
     const summary = {
       total: Math.max(results.length, destinations.length),

@@ -181,6 +181,9 @@ function applySettings(data) {
       dailyAdLimit: number(settings.dailyAdLimit ?? 1),
       weeklyAdLimit: number(settings.weeklyAdLimit ?? 3),
       batchSize: number(settings.batchSize ?? 20),
+      minSpacingHours: number(settings.minSpacingHours ?? 48),
+      hourlySendLimit: number(settings.hourlySendLimit ?? 40),
+      dailySendLimit: number(settings.dailySendLimit ?? 600),
     };
   }
   const auto = Boolean(state.settings.autoApprove);
@@ -190,6 +193,9 @@ function applySettings(data) {
   if (document.activeElement !== $('daily-limit')) $('daily-limit').value = state.settings.dailyAdLimit;
   if (document.activeElement !== $('weekly-limit')) $('weekly-limit').value = state.settings.weeklyAdLimit;
   if (document.activeElement !== $('batch-size')) $('batch-size').value = state.settings.batchSize;
+  if (document.activeElement !== $('min-spacing')) $('min-spacing').value = state.settings.minSpacingHours;
+  if (document.activeElement !== $('hourly-limit')) $('hourly-limit').value = state.settings.hourlySendLimit;
+  if (document.activeElement !== $('daily-limit-global')) $('daily-limit-global').value = state.settings.dailySendLimit;
 }
 
 function phaseClass(phase) {
@@ -864,6 +870,9 @@ function formSettings() {
     dailyAdLimit: Math.max(0, Math.min(10, number($('daily-limit').value))),
     weeklyAdLimit: Math.max(1, Math.min(20, number($('weekly-limit').value))),
     batchSize: Math.max(1, Math.min(100, number($('batch-size').value))),
+    minSpacingHours: Math.max(1, Math.min(168, number($('min-spacing').value))),
+    hourlySendLimit: Math.max(5, Math.min(300, number($('hourly-limit').value))),
+    dailySendLimit: Math.max(50, Math.min(2000, number($('daily-limit-global').value))),
   };
 }
 
