@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
-import { config, distributionConfigured } from '../config.js';
+import { config } from '../config.js';
 import { logger } from '../logger.js';
 import { downloadMedia } from '../media/download.js';
 import { RateLimiter } from '../queue/rate-limiter.js';
@@ -8,12 +8,24 @@ import { MessageSender } from '../distribution/sender.js';
 import { errorMessage, isPermanentWhatsAppError } from '../utils/errors.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const MAX_TRACKED_MESSAGES = 2000;
+
+function digits(value) {
+  return String(value || '').replace(/\D/g, '');
+}
+
+function normalizeGroupAddress(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  return raw.includes('@') ? raw : `${raw}@g.us`;
+}
 
 export class SubmissionProcessor {
-  constructor({ client, connection, sender }) {
+  constructor({ client, connection, sender, audience }) {
     this.client = client;
     this.connection = connection;
     this.sender = sender || new MessageSender(connection);
+    this.audience = audience;
     this.workerId = `${os.hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
     this.limiter = new RateLimiter(config.messageDelayMs);
     this.timer = null;
@@ -26,20 +38,25 @@ export class SubmissionProcessor {
     this.counts = { published: 0, failed: 0 };
     this.recentErrors = [];
     this.recentDestinations = [];
+    // messageId -> delivery context, used to turn receipts into real numbers.
+    this.sentMessages = new Map();
+    this.pendingReceipts = new Map();
+    this.receiptTimer = null;
+    this.unsubscribeReceipts = null;
   }
 
   start() {
-    if (!distributionConfigured()) {
-      this.lastError = 'No distribution destinations configured. Set DISTRIBUTION_RECIPIENTS, DISTRIBUTION_GROUPS or PUBLISH_STATUS.';
-      logger.error(this.lastError);
-    }
+    this.unsubscribeReceipts = this.connection.onReceipt((messageId, status) => {
+      this.queueReceipt(messageId, status);
+    });
+    void this.audience.refresh(true);
     void this.tick();
     this.timer = setInterval(() => void this.tick(), config.pollIntervalMs);
     logger.info(
       {
         pollIntervalMs: config.pollIntervalMs,
-        recipients: config.distribution.recipients.length,
-        groups: config.distribution.groups.length,
+        operatorRecipients: config.distribution.recipients.length,
+        operatorGroups: config.distribution.groups.length,
         publishStatus: config.distribution.publishStatus,
       },
       'submission queue polling started',
@@ -52,9 +69,85 @@ export class SubmissionProcessor {
     this.recentErrors = this.recentErrors.slice(0, 20);
   }
 
+  optInUrl() {
+    if (config.optInUrl) return config.optInUrl;
+    const number = digits(this.connection.phoneNumber);
+    return number ? `https://wa.me/${number}?text=JOIN` : '';
+  }
+
+  /**
+   * Recipients come from the website's consented audience plus the operator's
+   * explicit allowlist. Groups must be discovered, owner-authorized and
+   * promotion-friendly. The bot's own number is never a destination.
+   */
+  buildDestinations() {
+    const ownNumber = digits(this.connection.phoneNumber);
+    const recipients = new Map();
+    const groups = new Map();
+
+    const addRecipient = (phone, whatsappId) => {
+      const number = digits(phone || whatsappId);
+      if (!number || number.length < 8 || number.length > 15) return;
+      if (ownNumber && number === ownNumber) return;
+      // A STOP always wins, even over an operator allowlist entry.
+      if (this.audience?.isUnsubscribed?.(number)) return;
+      if (recipients.has(number)) return;
+      recipients.set(number, {
+        type: 'recipient',
+        address: number,
+        recipient: { whatsappId: whatsappId || number, consentStatus: 'subscribed' },
+      });
+    };
+
+    for (const phone of config.distribution.recipients) addRecipient(phone, phone);
+    for (const member of this.audience?.recipients?.() || []) {
+      if (member.consentStatus && member.consentStatus !== 'subscribed') continue;
+      addRecipient(member.phone, member.whatsappId);
+    }
+
+    const addGroup = (value, { authorized = true, allowsPromotions = true } = {}) => {
+      const address = normalizeGroupAddress(value);
+      if (!address || groups.has(address)) return;
+      if (!authorized || !allowsPromotions) return;
+      groups.set(address, {
+        type: 'group',
+        address,
+        group: { whatsappGroupId: address, allowsPromotions: true },
+      });
+    };
+
+    // DISTRIBUTION_GROUPS is explicit owner configuration and therefore
+    // pre-authorized. Discovered groups need the owner's approval.
+    for (const jid of config.distribution.groups) addGroup(jid);
+    for (const group of this.audience?.groups?.() || []) {
+      if (group.status !== 'joined') continue;
+      addGroup(group.whatsappGroupId, {
+        authorized: Boolean(group.authorized),
+        allowsPromotions: Boolean(group.allowsPromotions),
+      });
+    }
+
+    const recipientList = [...recipients.values()];
+    const groupList = [...groups.values()];
+    const statusAudience =
+      config.distribution.publishStatus && recipientList.length > 0
+        ? [{ type: 'status', address: 'status@broadcast' }]
+        : [];
+
+    return [...recipientList, ...groupList, ...statusAudience];
+  }
+
   async tick() {
     if (this.busy || this.stopping) return;
-    if (!distributionConfigured()) return;
+    // Refresh the consented audience (cached) before deciding whether there
+    // is anywhere legitimate to deliver to.
+    await this.audience.refresh();
+    const destinations = this.buildDestinations();
+    if (destinations.length === 0) {
+      this.lastError =
+        'No authorized distribution destinations yet. Wait for opted-in recipients or authorize a group in the owner console.';
+      return;
+    }
     if (!this.connection.isConnected()) {
       this.lastError = 'Waiting for the WhatsApp connection before claiming submissions.';
       return;
@@ -76,25 +169,11 @@ export class SubmissionProcessor {
   }
 
   destinations() {
-    return [
-      ...config.distribution.recipients.map((phone) => ({
-        type: 'recipient',
-        address: phone,
-        recipient: { whatsappId: phone, consentStatus: 'subscribed' },
-      })),
-      ...config.distribution.groups.map((jid) => ({
-        type: 'group',
-        address: jid,
-        group: { whatsappGroupId: jid, allowsPromotions: true },
-      })),
-      ...(config.distribution.publishStatus && config.distribution.recipients.length > 0
-        ? [{ type: 'status', address: 'status@broadcast' }]
-        : []),
-    ];
+    return this.buildDestinations();
   }
 
   async process(submission) {
-    const destinations = this.destinations();
+    const destinations = this.buildDestinations();
     const startedAt = new Date().toISOString();
     this.current = {
       submissionId: submission.submissionId,
@@ -124,23 +203,43 @@ export class SubmissionProcessor {
       'processing advertisement submission',
     );
 
+    const alreadySent = new Set(
+      (submission.alreadySent || []).map((item) => `${item.type}:${item.address}`),
+    );
     const results = [];
     let media = null;
     let fatal = '';
 
     try {
       if (submission.media?.url) {
+        // Download the R2 object once per submission, then reuse the buffer
+        // for every destination. The image is sent as real media, never as a
+        // URL in the message text.
         media = await downloadMedia(submission.media.url);
       }
 
       for (const destination of destinations) {
         if (this.leaseLost) break;
+
+        if (alreadySent.has(`${destination.type}:${destination.address}`)) {
+          const skipped = {
+            ...this.resultFor(destination),
+            status: 'skipped',
+            alreadySent: true,
+            error: 'Already sent in an earlier attempt; skipped to avoid a duplicate.',
+          };
+          results.push(skipped);
+          this.current.processed += 1;
+          continue;
+        }
+
         if (!(await this.waitForConnection())) {
           fatal = 'WhatsApp stayed disconnected while the submission was processing.';
           results.push({ ...this.resultFor(destination), status: 'failed', error: fatal });
           break;
         }
         if (!(await this.limiter.wait(() => this.leaseLost || this.stopping))) break;
+
         const result = await this.deliver(submission, destination, media);
         results.push(result);
         this.recentDestinations.unshift(result);
@@ -162,17 +261,27 @@ export class SubmissionProcessor {
       return;
     }
 
-    const sent = results.filter((item) => item.status === 'sent').length;
+    const attemptedSent = results.filter((item) => item.status === 'sent').length;
+    const preservedCount = results.filter((item) => item.alreadySent).length;
+    // Destinations sent before a retry are still delivered for this
+    // submission, so they count toward the reported total.
+    const sent = attemptedSent + preservedCount;
     const failed = results.filter((item) => item.status === 'failed').length;
+    const skipped = results.filter((item) => item.status === 'skipped').length;
+    const preserved = preservedCount > 0;
     const summary = {
       total: Math.max(results.length, destinations.length),
       sent,
       failed,
-      skipped: results.filter((item) => item.status === 'skipped').length,
-      destinations: results,
+      skipped,
+      destinations: results.map(({ alreadySent: _ignored, ...rest }) => rest),
     };
-    const outcome = sent > 0 ? 'published' : 'failed';
-    const error = fatal || (outcome === 'failed' ? results.find((item) => item.error)?.error || 'No destination accepted the advertisement.' : '');
+    const outcome = sent > 0 || (failed === 0 && preserved) ? 'published' : 'failed';
+    const error =
+      fatal ||
+      (outcome === 'failed'
+        ? results.find((item) => item.error && !item.alreadySent)?.error || 'No destination accepted the advertisement.'
+        : '');
 
     try {
       await this.client.reportResult(submission.submissionId, {
@@ -187,10 +296,11 @@ export class SubmissionProcessor {
         title: submission.title,
         outcome,
         sent,
+        skipped,
         failed,
         at: new Date().toISOString(),
       };
-      logger.info({ submissionId: submission.submissionId, outcome, sent, failed }, 'submission result reported');
+      logger.info({ submissionId: submission.submissionId, outcome, sent, skipped, failed }, 'submission result reported');
     } catch (reportError) {
       this.recordError(`Could not report the result: ${errorMessage(reportError)}`);
     }
@@ -220,7 +330,13 @@ export class SubmissionProcessor {
       mimeType: submission.media?.mimeType || null,
       includeContactCard: config.distribution.includeContactCard,
     };
-    const options = { media };
+    const options = {
+      media,
+      includeContactCard: config.distribution.includeContactCard,
+      // Group posts invite members to opt in themselves. Private messages and
+      // Status posts do not carry the invitation.
+      optInUrl: destination.type === 'group' ? this.optInUrl() : '',
+    };
 
     for (let attempt = 1; attempt <= config.maxRetries; attempt += 1) {
       if (this.leaseLost || this.stopping) {
@@ -234,6 +350,23 @@ export class SubmissionProcessor {
 
         const messageId = sent?.key?.id;
         if (!messageId) throw new Error('WhatsApp did not return a message id.');
+
+        this.trackMessage(messageId, submission, destination);
+        // Record immediately so a later crash or retry cannot send this
+        // advertisement to the same destination again.
+        try {
+          await this.client.recordSent(submission.submissionId, this.workerId, {
+            address: destination.address,
+            type: destination.type,
+            messageId,
+          });
+        } catch (recordError) {
+          logger.warn(
+            { submissionId: submission.submissionId, address: destination.address, error: errorMessage(recordError) },
+            'could not persist the destination record before reporting',
+          );
+        }
+
         return { ...this.resultFor(destination), status: 'sent', messageId };
       } catch (error) {
         const permanent = isPermanentWhatsAppError(error);
@@ -249,6 +382,48 @@ export class SubmissionProcessor {
     return { ...this.resultFor(destination), status: 'failed', error: 'Destination retries exhausted.' };
   }
 
+  trackMessage(messageId, submission, destination) {
+    this.sentMessages.set(messageId, {
+      at: Date.now(),
+      submissionId: submission.submissionId,
+      address: destination.address,
+      type: destination.type,
+    });
+    if (this.sentMessages.size > MAX_TRACKED_MESSAGES) {
+      this.sentMessages.delete(this.sentMessages.keys().next().value);
+    }
+  }
+
+  /**
+   * Baileys reports delivery/read acknowledgements for messages we sent. Only
+   * ids we tracked are forwarded, so the website never records a receipt for
+   * an unknown message.
+   */
+  queueReceipt(messageId, status) {
+    if (!messageId || !this.sentMessages.has(messageId)) return;
+    if (status !== 'delivered' && status !== 'read') return;
+    const existing = this.pendingReceipts.get(messageId);
+    if (existing === 'read') return;
+    this.pendingReceipts.set(messageId, status === 'read' ? 'read' : existing || 'delivered');
+    if (this.receiptTimer) return;
+    this.receiptTimer = setTimeout(() => void this.flushReceipts(), 5000);
+    this.receiptTimer.unref?.();
+  }
+
+  async flushReceipts() {
+    this.receiptTimer = null;
+    if (this.pendingReceipts.size === 0) return;
+    const receipts = [...this.pendingReceipts.entries()].map(([messageId, status]) => ({ messageId, status }));
+    this.pendingReceipts.clear();
+    try {
+      await this.client.reportReceipts(receipts);
+    } catch (error) {
+      // Receipts are an enhancement, not the delivery record. Losing a batch
+      // must not affect the advertisement's published status.
+      logger.warn({ error: errorMessage(error) }, 'could not report delivery receipts');
+    }
+  }
+
   async waitForConnection() {
     const started = Date.now();
     while (!this.leaseLost && !this.stopping && Date.now() - started < config.mediaWaitMs) {
@@ -259,10 +434,12 @@ export class SubmissionProcessor {
   }
 
   status() {
+    const destinations = this.buildDestinations();
     return {
       workerId: this.workerId,
-      configured: distributionConfigured(),
-      destinationCount: this.destinations().length,
+      configured: destinations.length > 0,
+      destinationCount: destinations.length,
+      audience: this.audience?.status?.() || null,
       busy: this.busy,
       current: this.current,
       counts: this.counts,
@@ -277,5 +454,9 @@ export class SubmissionProcessor {
     this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.receiptTimer) clearTimeout(this.receiptTimer);
+    this.receiptTimer = null;
+    this.unsubscribeReceipts?.();
+    this.unsubscribeReceipts = null;
   }
 }

@@ -162,7 +162,7 @@ async function qrDataUrl(qr) {
   return dataUrl;
 }
 
-export function createOwnerServer({ connection, processor, client }) {
+export function createOwnerServer({ connection, processor, client, audience }) {
   return createServer(async (request, response) => {
     const method = (request.method || 'GET').toUpperCase();
     const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
@@ -253,6 +253,7 @@ export function createOwnerServer({ connection, processor, client }) {
         sendJson(response, 200, {
           connection: { ...safeSnapshot, qrDataUrl: dataUrl },
           processor: processor.status(),
+          audience: audience?.status?.() || null,
           queue,
           queueError,
           uptimeSeconds: Math.round(process.uptime()),
@@ -275,6 +276,30 @@ export function createOwnerServer({ connection, processor, client }) {
         } catch (error) {
           sendJson(response, 409, { error: errorMessage(error) });
         }
+        return;
+      }
+
+      if (method === 'GET' && path === '/owner/groups') {
+        const [groups, counts] = await Promise.all([
+          client.listGroups(false),
+          client.audienceSummary().catch(() => null),
+        ]);
+        sendJson(response, 200, { groups: groups.groups || [], counts: counts?.counts || null });
+        return;
+      }
+
+      if (method === 'POST' && path === '/owner/groups/authorize') {
+        const body = await parseBody(request);
+        if (!body.whatsappGroupId || typeof body.whatsappGroupId !== 'string') {
+          sendJson(response, 422, { error: 'A group id is required.' });
+          return;
+        }
+        const asBool = (value) => value === true || value === 'true' || value === '1';
+        const result = await client.authorizeGroup(body.whatsappGroupId, {
+          authorized: asBool(body.authorized),
+          allowsPromotions: asBool(body.allowsPromotions),
+        });
+        sendJson(response, 200, result);
         return;
       }
 

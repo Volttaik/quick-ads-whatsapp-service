@@ -56,6 +56,9 @@ export const config = {
   pollIntervalMs: positiveInt('POLL_INTERVAL_MS', 15_000),
   heartbeatMs: positiveInt('LEASE_HEARTBEAT_MS', 120_000),
   mediaWaitMs: positiveInt('CONNECTION_WAIT_MS', 300_000),
+  audienceCacheMs: positiveInt('AUDIENCE_CACHE_MS', 30_000),
+  groupSyncIntervalMs: positiveInt('GROUP_SYNC_INTERVAL_MS', 600_000),
+  optInUrl: process.env.OPT_IN_URL?.trim() || '',
   ownerPassword,
   ownerSessionSecret: process.env.OWNER_SESSION_SECRET?.trim() || secret,
   publicUrl: process.env.PUBLIC_URL?.trim() || '',
@@ -67,8 +70,3 @@ export const config = {
     includeContactCard: bool('INCLUDE_CONTACT_CARD', true),
   },
 };
-
-export const distributionConfigured = () =>
-  config.distribution.recipients.length > 0 ||
-  config.distribution.groups.length > 0 ||
-  (config.distribution.publishStatus && config.distribution.recipients.length > 0);

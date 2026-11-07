@@ -27,6 +27,7 @@ export class ConnectionManager {
     this.connecting = false;
     this.pairing = null;
     this.deliveryListeners = new Set();
+    this.messageListeners = new Set();
   }
 
   onDelivered(listener) {
@@ -34,12 +35,34 @@ export class ConnectionManager {
     return () => this.deliveryListeners.delete(listener);
   }
 
-  emitDelivered(messageId, timestamp) {
+  /** Receives `delivered` / `read` acknowledgements for messages we sent. */
+  onReceipt(listener) {
+    this.deliveryListeners.add(listener);
+    return () => this.deliveryListeners.delete(listener);
+  }
+
+  /** Receives inbound direct messages (used for opt-in and STOP). */
+  onMessage(listener) {
+    this.messageListeners.add(listener);
+    return () => this.messageListeners.delete(listener);
+  }
+
+  emitDelivered(messageId, status = 'delivered') {
     for (const listener of this.deliveryListeners) {
       try {
-        listener(messageId, timestamp);
+        listener(messageId, status);
       } catch (error) {
         logger.error({ error: errorMessage(error) }, 'delivery listener failed');
+      }
+    }
+  }
+
+  emitMessage(message) {
+    for (const listener of this.messageListeners) {
+      try {
+        listener(message);
+      } catch (error) {
+        logger.error({ error: errorMessage(error) }, 'message listener failed');
       }
     }
   }
@@ -155,18 +178,41 @@ export class ConnectionManager {
       });
       socket.ev.on('messages.update', (updates) => {
         for (const item of updates) {
+          // Baileys status: 3 = delivered, 4 = read, 5 = played.
           const status = Number(item.update?.status);
-          if (status >= 3 && item.key?.id) {
-            this.emitDelivered(item.key.id, new Date());
-          }
+          if (!item.key?.id || !Number.isFinite(status)) continue;
+          if (status === 3) this.emitDelivered(item.key.id, 'delivered');
+          else if (status >= 4) this.emitDelivered(item.key.id, 'read');
         }
       });
       socket.ev.on('message-receipt.update', (updates) => {
         for (const item of updates) {
-          if ((item.receipt?.receiptTimestamp || item.receipt?.readTimestamp) && item.key?.id) {
-            const seconds = Number(item.receipt.receiptTimestamp || item.receipt.readTimestamp);
-            this.emitDelivered(item.key.id, new Date(seconds ? seconds * 1000 : Date.now()));
-          }
+          if (!item.key?.id) continue;
+          if (item.receipt?.readTimestamp) this.emitDelivered(item.key.id, 'read');
+          else if (item.receipt?.receiptTimestamp) this.emitDelivered(item.key.id, 'delivered');
+        }
+      });
+      socket.ev.on('messages.upsert', ({ messages, type }) => {
+        if (type !== 'notify') return;
+        for (const message of messages || []) {
+          const body =
+            message.message?.conversation ||
+            message.message?.extendedTextMessage?.text ||
+            message.message?.imageMessage?.caption ||
+            message.message?.videoMessage?.caption ||
+            message.message?.buttonsResponseMessage?.selectedDisplayText ||
+            message.message?.listResponseMessage?.title ||
+            '';
+          this.emitMessage({
+            id: message.key?.id || '',
+            jid: message.key?.remoteJid || '',
+            // Direct phone JID for LID-addressed chats, when WhatsApp provides it.
+            senderPn: message.key?.senderPn || message.key?.participantPn || '',
+            fromMe: Boolean(message.key?.fromMe),
+            pushName: message.pushName || '',
+            text: body,
+            timestamp: Number(message.messageTimestamp) || Math.floor(Date.now() / 1000),
+          });
         }
       });
       logger.info({ version }, 'Baileys socket created');
@@ -255,6 +301,17 @@ export class ConnectionManager {
       throw new Error('WhatsApp is not connected.');
     }
     return this.socket.sendMessage(jid, content, options);
+  }
+
+  /** Groups the Quick Ads account already belongs to (never auto-joins). */
+  async listParticipatingGroups() {
+    if (!this.socket || !this.isConnected()) return [];
+    const groups = await this.socket.groupFetchAllParticipating();
+    return Object.values(groups || {}).map((group) => ({
+      whatsappGroupId: group.id,
+      name: group.subject || '',
+      memberCount: Array.isArray(group.participants) ? group.participants.length : null,
+    }));
   }
 
   async joinGroup(inviteUrl) {

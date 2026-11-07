@@ -107,6 +107,21 @@ export function dashboardPage({ publicUrl = '' } = {}) {
   </div>
 
   <div class="card">
+    <h2>Consented audience</h2>
+    <div class="grid" id="audience-counts"></div>
+    <p class="muted" style="margin-top:12px">Numbers are only stored after someone messages this account or uses an opt-in link. Group members are never imported, and replying STOP excludes a recipient immediately.</p>
+  </div>
+
+  <div class="card">
+    <h2>Distribution groups</h2>
+    <p class="muted">Groups the Quick Ads account has already joined. Authorize a group only where promotional posts are permitted; the bot never joins groups by itself.</p>
+    <div style="overflow-x:auto;margin-top:12px"><table>
+      <thead><tr><th>Group</th><th>Members</th><th>Status</th><th>Promotions</th><th></th></tr></thead>
+      <tbody id="group-rows"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+    </table></div>
+  </div>
+
+  <div class="card">
     <h2>Recent service activity</h2>
     <div id="last-result" class="muted">No submission processed in this process yet.</div>
     <div id="errors" class="muted" style="margin-top:10px"></div>
@@ -126,6 +141,71 @@ async function api(path, options = {}) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Request failed.');
   return data;
+}
+
+function audienceRows(counts) {
+  const grid = $('audience-counts');
+  grid.textContent = '';
+  for (const [label, value] of [
+    ['Subscribed', counts && counts.subscribed],
+    ['Unsubscribed', counts && counts.unsubscribed],
+    ['Total stored', counts && counts.total],
+  ]) {
+    const div = document.createElement('div'); div.className = 'stat';
+    const b = document.createElement('b'); b.textContent = String(value || 0);
+    const span = document.createElement('span'); span.className = 'muted'; span.textContent = label;
+    div.append(b, span); grid.append(div);
+  }
+}
+
+async function loadGroups() {
+  try {
+    const data = await api('/owner/groups');
+    audienceRows(data.counts);
+    const body = $('group-rows');
+    body.textContent = '';
+    const groups = data.groups || [];
+    if (groups.length === 0) {
+      const tr = document.createElement('tr'); const td = document.createElement('td');
+      td.colSpan = 5; td.className = 'muted';
+      td.textContent = 'No groups discovered yet. Add the Quick Ads account to a group; it will appear here for approval.';
+      tr.append(td); body.append(tr); return;
+    }
+    for (const group of groups) {
+      const tr = document.createElement('tr');
+      const name = document.createElement('td');
+      const strong = document.createElement('div'); strong.textContent = group.name || group.whatsappGroupId;
+      const code = document.createElement('code'); code.textContent = group.whatsappGroupId;
+      name.append(strong, document.createElement('div'), code);
+      const members = document.createElement('td'); members.textContent = group.memberCount == null ? '—' : String(group.memberCount);
+      const status = document.createElement('td');
+      const badge = document.createElement('span'); pill(badge, group.status); status.append(badge);
+      const promotions = document.createElement('td');
+      promotions.textContent = group.authorized ? (group.allowsPromotions ? 'Authorized' : 'No promotions') : 'Not authorized';
+      const action = document.createElement('td');
+      const button = document.createElement('button');
+      if (group.authorized) {
+        button.textContent = 'Revoke';
+        button.className = 'danger';
+        button.onclick = () => api('/owner/groups/authorize', { method: 'POST', body: JSON.stringify({ whatsappGroupId: group.whatsappGroupId, authorized: false, allowsPromotions: false }) })
+          .then(loadGroups).catch((e) => alert(e.message));
+      } else {
+        button.textContent = 'Authorize';
+        button.className = 'primary';
+        button.disabled = group.status !== 'joined';
+        button.onclick = () => api('/owner/groups/authorize', { method: 'POST', body: JSON.stringify({ whatsappGroupId: group.whatsappGroupId, authorized: true, allowsPromotions: true }) })
+          .then(loadGroups).catch((e) => alert(e.message));
+      }
+      action.append(button);
+      tr.append(name, members, status, promotions, action);
+      body.append(tr);
+    }
+  } catch (error) {
+    $('group-rows').innerHTML = '';
+    const tr = document.createElement('tr'); const td = document.createElement('td');
+    td.colSpan = 5; td.className = 'error'; td.textContent = error.message;
+    tr.append(td); $('group-rows').append(tr);
+  }
 }
 
 function queueRows(recent) {
@@ -175,7 +255,10 @@ async function refresh() {
     } else { $('pairing').style.display = 'none'; }
 
     const processor = data.processor || {};
-    $('worker').textContent = 'Worker ' + (processor.workerId || '—') + ' · ' + (processor.destinationCount || 0) + ' configured destinations · ' + (processor.configured ? 'queue active' : 'destination configuration missing');
+    const consent = data.audience || {};
+    $('worker').textContent = 'Worker ' + (processor.workerId || '—') + ' · ' + (processor.destinationCount || 0) + ' destinations · '
+      + (consent.subscribed || 0) + ' opted-in recipients · ' + (consent.authorizedGroups || 0) + ' groups · '
+      + (processor.configured ? 'queue active' : 'waiting for an authorized destination');
     $('current').textContent = processor.current ? 'Processing “' + processor.current.title + '” (' + processor.current.processed + '/' + processor.current.total + ')' : (processor.busy ? 'Processing…' : 'Idle');
     showError('queue-error', data.queueError || processor.lastError || '');
 
@@ -210,6 +293,7 @@ $('pair').onclick = () => api('/owner/pairing', { method: 'POST', body: JSON.str
 $('logout').onclick = () => fetch('/owner/logout', { method: 'POST' }).then(() => { location.href = '/'; });
 
 refresh();
+loadGroups();
 timer = setInterval(refresh, 8000);
 window.addEventListener('beforeunload', () => clearInterval(timer));
 </script>

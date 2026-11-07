@@ -103,4 +103,84 @@ export class MainAppClient {
       retries: 1,
     });
   }
+
+  /** Records a destination immediately so retries cannot duplicate the send. */
+  recordSent(submissionId, workerId, destination) {
+    return this.request(`/api/internal/submissions/${encodeURIComponent(submissionId)}/sent`, {
+      method: 'POST',
+      body: { workerId, destination },
+      timeoutMs: 10_000,
+      retries: 1,
+    });
+  }
+
+  listAudience(status = 'subscribed') {
+    return this.request(`/api/internal/whatsapp/audience?status=${encodeURIComponent(status)}&limit=5000`, {
+      retries: 1,
+      timeoutMs: 15_000,
+    });
+  }
+
+  audienceSummary() {
+    return this.request('/api/internal/whatsapp/audience?count=1', { retries: 1, timeoutMs: 10_000 });
+  }
+
+  registerOptIn(input) {
+    return this.request('/api/internal/whatsapp/audience/opt-in', {
+      method: 'POST',
+      body: input,
+      timeoutMs: 10_000,
+      retries: 1,
+    });
+  }
+
+  optOut(phone) {
+    return this.request('/api/internal/whatsapp/audience/opt-out', {
+      method: 'POST',
+      body: { phone, source: 'whatsapp_message' },
+      timeoutMs: 10_000,
+      retries: 1,
+    });
+  }
+
+  markWelcome(phone) {
+    return this.request('/api/internal/whatsapp/audience/welcome', {
+      method: 'POST',
+      body: { phone },
+      timeoutMs: 10_000,
+    });
+  }
+
+  listGroups(authorizedOnly = false) {
+    return this.request(`/api/internal/whatsapp/groups${authorizedOnly ? '?authorized=1' : ''}`, {
+      retries: 1,
+      timeoutMs: 10_000,
+    });
+  }
+
+  syncGroups(groups) {
+    return this.request('/api/internal/whatsapp/groups/sync', {
+      method: 'POST',
+      body: { groups },
+      timeoutMs: 20_000,
+      retries: 1,
+    });
+  }
+
+  authorizeGroup(whatsappGroupId, input) {
+    return this.request('/api/internal/whatsapp/groups/authorize', {
+      method: 'POST',
+      body: { whatsappGroupId, ...input },
+      timeoutMs: 10_000,
+    });
+  }
+
+  reportReceipts(receipts) {
+    return this.request('/api/internal/whatsapp/receipts', {
+      method: 'POST',
+      body: { receipts },
+      timeoutMs: 10_000,
+      retries: 2,
+    });
+  }
 }
