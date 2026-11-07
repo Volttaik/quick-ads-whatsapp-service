@@ -46,6 +46,9 @@ export class SubmissionProcessor {
     this.current = null;
     this.lastError = '';
     this.lastResult = null;
+    // Empty-audience claims are still needed so expired campaigns can close,
+    // but they must not hammer the queue every poll interval.
+    this.lastEmptyClaimAt = 0;
     this.counts = { published: 0, failed: 0, deferred: 0 };
     this.recentErrors = [];
     this.recentDestinations = [];
@@ -192,11 +195,17 @@ export class SubmissionProcessor {
     if (destinations.length === 0) {
       this.lastError =
         'No authorized distribution destinations yet. Wait for opted-in recipients or authorize a group in the owner console.';
-      return;
-    }
-    if (!this.connection.isConnected()) {
-      this.lastError = 'Waiting for the WhatsApp connection before claiming submissions.';
-      return;
+      // An empty audience must not stop an expired campaign from being claimed
+      // and closed. Throttle these claims so polling does not continuously
+      // requeue the same campaign while there is nobody to message.
+      if (Date.now() - this.lastEmptyClaimAt < 5 * 60 * 1000) return;
+      this.lastEmptyClaimAt = Date.now();
+    } else {
+      this.lastEmptyClaimAt = 0;
+      if (!this.connection.isConnected()) {
+        this.lastError = 'Waiting for the WhatsApp connection before claiming submissions.';
+        return;
+      }
     }
 
     this.busy = true;
