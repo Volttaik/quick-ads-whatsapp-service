@@ -24,7 +24,12 @@ async function main() {
   });
   processor.start();
 
-  const inbound = new InboundHandler({ connection, audience });
+  const inbound = new InboundHandler({
+    connection,
+    audience,
+    client,
+    sender: new MessageSender(connection),
+  });
   inbound.start();
 
   // Groups are discovered from the account's existing memberships. New groups
@@ -43,7 +48,12 @@ async function main() {
         groups.map((group) => ({
           ...group,
           authorized: configured.has(group.whatsappGroupId),
-          allowsPromotions: configured.has(group.whatsappGroupId),
+          // Explicit owner configuration overrides group permissions. For all
+          // other groups the website applies Auto Approve only when
+          // WhatsApp's permissions actually allow the bot to post.
+          allowsPromotions: configured.has(group.whatsappGroupId)
+            ? true
+            : group.allowsPromotions === true,
         })),
       );
       logger.info({ groups: groups.length, authorized: configured.size }, 'group directory synced');
@@ -53,6 +63,9 @@ async function main() {
       syncingGroups = false;
     }
   };
+  // A group addition/removal triggers an immediate sync so Auto Approve can
+  // act when the account is invited, without waiting for the periodic timer.
+  connection.onGroupsChanged(() => void syncGroups());
   void syncGroups();
   const groupTimer = setInterval(() => void syncGroups(), config.groupSyncIntervalMs);
   groupTimer.unref?.();

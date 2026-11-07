@@ -121,6 +121,95 @@ export class MainAppClient {
     });
   }
 
+  listAudienceByApproval(approval = 'pending') {
+    return this.request(`/api/internal/whatsapp/audience?approval=${encodeURIComponent(approval)}&limit=1000`, {
+      retries: 1,
+      timeoutMs: 15_000,
+    });
+  }
+
+  listAllAudience() {
+    return this.request('/api/internal/whatsapp/audience?limit=1000', {
+      retries: 1,
+      timeoutMs: 15_000,
+    });
+  }
+
+  getSettings() {
+    return this.request('/api/internal/whatsapp/settings', { retries: 1, timeoutMs: 10_000 });
+  }
+
+  updateSettings(input) {
+    return this.request('/api/internal/whatsapp/settings', {
+      method: 'POST',
+      body: input,
+      timeoutMs: 10_000,
+    });
+  }
+
+  /** Caches the WhatsApp name/picture the bot is permitted to read. */
+  updateAudienceProfile(phone, profile) {
+    return this.request('/api/internal/whatsapp/audience/profile', {
+      method: 'POST',
+      body: { phone, ...profile },
+      timeoutMs: 10_000,
+      retries: 1,
+    });
+  }
+
+  approveAudience(phone, approve) {
+    return this.request('/api/internal/whatsapp/audience/approve', {
+      method: 'POST',
+      body: { phone, approve },
+      timeoutMs: 10_000,
+    });
+  }
+
+  checkEligibility(advertisementId, phones) {
+    return this.request('/api/internal/whatsapp/distribution/eligibility', {
+      method: 'POST',
+      body: { advertisementId, phones },
+      timeoutMs: 20_000,
+      retries: 1,
+    });
+  }
+
+  conversation(phone) {
+    return this.request('/api/internal/whatsapp/conversation', {
+      method: 'POST',
+      body: { phone },
+      timeoutMs: 10_000,
+      retries: 1,
+    });
+  }
+
+  updateConversation(phone, input) {
+    return this.request('/api/internal/whatsapp/conversation', {
+      method: 'POST',
+      body: { phone, ...input },
+      timeoutMs: 10_000,
+      retries: 1,
+    });
+  }
+
+  discover(phone, input = {}) {
+    return this.request('/api/internal/whatsapp/discover', {
+      method: 'POST',
+      body: { phone, limit: 2, ...input },
+      timeoutMs: 20_000,
+      retries: 1,
+    });
+  }
+
+  recordDiscovery(phone, advertisementId) {
+    return this.request('/api/internal/whatsapp/discover/record', {
+      method: 'POST',
+      body: { phone, advertisementId },
+      timeoutMs: 10_000,
+      retries: 1,
+    });
+  }
+
   audienceSummary() {
     return this.request('/api/internal/whatsapp/audience?count=1', { retries: 1, timeoutMs: 10_000 });
   }
@@ -148,6 +237,25 @@ export class MainAppClient {
       method: 'POST',
       body: { phone },
       timeoutMs: 10_000,
+    });
+  }
+
+  /** Persistent first-contact introduction state for an individual recipient. */
+  introState(phone) {
+    return this.request('/api/internal/whatsapp/contacts', {
+      method: 'POST',
+      body: { phone },
+      timeoutMs: 10_000,
+      retries: 1,
+    });
+  }
+
+  markIntro(phone, messageId) {
+    return this.request('/api/internal/whatsapp/contacts', {
+      method: 'POST',
+      body: { phone, mark: true, messageId },
+      timeoutMs: 10_000,
+      retries: 2,
     });
   }
 

@@ -28,6 +28,7 @@ export class ConnectionManager {
     this.pairing = null;
     this.deliveryListeners = new Set();
     this.messageListeners = new Set();
+    this.groupListeners = new Set();
   }
 
   onDelivered(listener) {
@@ -45,6 +46,22 @@ export class ConnectionManager {
   onMessage(listener) {
     this.messageListeners.add(listener);
     return () => this.messageListeners.delete(listener);
+  }
+
+  /** Fires when the account is added to or removed from a group. */
+  onGroupsChanged(listener) {
+    this.groupListeners.add(listener);
+    return () => this.groupListeners.delete(listener);
+  }
+
+  emitGroupsChanged() {
+    for (const listener of this.groupListeners) {
+      try {
+        listener();
+      } catch (error) {
+        logger.error({ error: errorMessage(error) }, 'group change listener failed');
+      }
+    }
   }
 
   emitDelivered(messageId, status = 'delivered') {
@@ -194,6 +211,12 @@ export class ConnectionManager {
           else if (item.receipt?.receiptTimestamp) this.emitDelivered(item.key.id, 'delivered');
         }
       });
+      // A newly added group should be considered for Auto Approve without
+      // waiting for the next periodic directory sync.
+      const groupChanged = () => this.emitGroupsChanged();
+      socket.ev.on('groups.upsert', groupChanged);
+      socket.ev.on('groups.update', groupChanged);
+      socket.ev.on('group-participants.update', groupChanged);
       socket.ev.on('messages.upsert', ({ messages, type }) => {
         if (type !== 'notify') return;
         for (const message of messages || []) {
@@ -305,15 +328,67 @@ export class ConnectionManager {
     return this.socket.sendMessage(jid, content, options);
   }
 
+  /**
+   * Reads what WhatsApp exposes for a contact: an available display name and
+   * the profile picture URL. WhatsApp may refuse either; an empty value is a
+   * normal result. A connection failure returns null so the caller does not
+   * cache a transient failure as "no profile".
+   */
+  async profileFor(phone) {
+    const digits = jidDigits(phone);
+    if (!digits) return { displayName: '', profilePictureUrl: '' };
+    if (!this.socket || !this.isConnected()) return null;
+    const jid = `${digits}@s.whatsapp.net`;
+    let displayName = '';
+    let profilePictureUrl = '';
+    try {
+      const results = await this.socket.onWhatsApp(jid);
+      const match = Array.isArray(results) ? results.find((item) => item?.jid) : null;
+      const target = match?.jid || jid;
+      if (match?.notify) displayName = match.notify;
+      try {
+        profilePictureUrl = await this.socket.profilePictureUrl(target, 'image');
+      } catch {
+        profilePictureUrl = '';
+      }
+    } catch {
+      return null;
+    }
+    try {
+      const store = this.socket.store;
+      const contact = store?.contacts?.[jid];
+      const name = contact?.name || contact?.notify || contact?.verifiedName;
+      if (!displayName && name) displayName = name;
+    } catch {
+      // Older Baileys builds do not expose the contact store.
+    }
+    return {
+      displayName: String(displayName || '').slice(0, 120),
+      profilePictureUrl: String(profilePictureUrl || '').slice(0, 1000),
+    };
+  }
+
   /** Groups the Quick Ads account already belongs to (never auto-joins). */
   async listParticipatingGroups() {
     if (!this.socket || !this.isConnected()) return [];
     const groups = await this.socket.groupFetchAllParticipating();
-    return Object.values(groups || {}).map((group) => ({
-      whatsappGroupId: group.id,
-      name: group.subject || '',
-      memberCount: Array.isArray(group.participants) ? group.participants.length : null,
-    }));
+    const ownNumber = jidDigits(this.socket?.user?.id);
+    return Object.values(groups || {}).map((group) => {
+      const participants = Array.isArray(group.participants) ? group.participants : [];
+      const me = participants.find((participant) => jidDigits(participant.id) === ownNumber);
+      const isAdmin = me?.admin === 'admin' || me?.admin === 'superadmin';
+      // "announce" groups are admin-only. The bot can post there only when it
+      // is an admin; otherwise the owner must not auto-authorize the group.
+      const allowsPromotions = !group.announce || isAdmin;
+      return {
+        whatsappGroupId: group.id,
+        name: group.subject || '',
+        memberCount: participants.length,
+        announce: Boolean(group.announce),
+        botIsAdmin: Boolean(isAdmin),
+        allowsPromotions,
+      };
+    });
   }
 
   async joinGroup(inviteUrl) {

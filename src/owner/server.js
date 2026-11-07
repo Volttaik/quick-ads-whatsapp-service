@@ -291,6 +291,7 @@ export function createOwnerServer({ connection, processor, client, audience }) {
           connection: { ...safeSnapshot, qrDataUrl: dataUrl },
           processor: processor.status(),
           audience: audience?.status?.() || null,
+          settings: audience?.settings?.() || null,
           queue,
           queueError,
           uptimeSeconds: Math.round(process.uptime()),
@@ -313,6 +314,50 @@ export function createOwnerServer({ connection, processor, client, audience }) {
         } catch (error) {
           sendJson(response, 409, { error: errorMessage(error) });
         }
+        return;
+      }
+
+      if (method === 'GET' && path === '/owner/settings') {
+        const data = await client.getSettings();
+        sendJson(response, 200, { settings: data.settings || null });
+        return;
+      }
+
+      if (method === 'POST' && path === '/owner/settings') {
+        const body = await parseBody(request);
+        const asBool = (value) => value === true || value === 'true' || value === '1' || value === 'on';
+        const settings = await audience.updateSettings({
+          autoApprove: asBool(body.autoApprove),
+          dailyAdLimit: Number(body.dailyAdLimit),
+          weeklyAdLimit: Number(body.weeklyAdLimit),
+          batchSize: Number(body.batchSize),
+        });
+        sendJson(response, 200, { ok: true, settings: settings.settings || null });
+        return;
+      }
+
+      if (method === 'GET' && path === '/owner/audience') {
+        const approval = url.searchParams.get('approval') || '';
+        const [records, counts] = await Promise.all([
+          approval ? client.listAudienceByApproval(approval) : client.listAllAudience(),
+          client.audienceSummary().catch(() => null),
+        ]);
+        sendJson(response, 200, {
+          recipients: records.recipients || [],
+          counts: counts?.counts || null,
+        });
+        return;
+      }
+
+      if (method === 'POST' && path === '/owner/audience/approve') {
+        const body = await parseBody(request);
+        if (!body.phone || typeof body.phone !== 'string') {
+          sendJson(response, 422, { error: 'A recipient phone number is required.' });
+          return;
+        }
+        const approve = body.approve === true || body.approve === 'true' || body.approve === '1';
+        const result = await audience.approveRecipient(body.phone, approve);
+        sendJson(response, 200, result);
         return;
       }
 

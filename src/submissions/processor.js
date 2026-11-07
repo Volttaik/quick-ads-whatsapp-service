@@ -10,6 +10,13 @@ import { errorMessage, isPermanentWhatsAppError } from '../utils/errors.js';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const MAX_TRACKED_MESSAGES = 2000;
 
+function secondsUntilUtcMidnight() {
+  const now = new Date();
+  const next = new Date(now);
+  next.setUTCHours(24, 0, 0, 0);
+  return Math.max(60, Math.ceil((next.getTime() - now.getTime()) / 1000));
+}
+
 function digits(value) {
   return String(value || '').replace(/\D/g, '');
 }
@@ -18,6 +25,10 @@ function normalizeGroupAddress(value) {
   const raw = String(value || '').trim();
   if (!raw) return '';
   return raw.includes('@') ? raw : `${raw}@g.us`;
+}
+
+function sentKey(type, address) {
+  return `${type}:${address}`;
 }
 
 export class SubmissionProcessor {
@@ -35,7 +46,7 @@ export class SubmissionProcessor {
     this.current = null;
     this.lastError = '';
     this.lastResult = null;
-    this.counts = { published: 0, failed: 0 };
+    this.counts = { published: 0, failed: 0, deferred: 0 };
     this.recentErrors = [];
     this.recentDestinations = [];
     // messageId -> delivery context, used to turn receipts into real numbers.
@@ -58,6 +69,7 @@ export class SubmissionProcessor {
         operatorRecipients: config.distribution.recipients.length,
         operatorGroups: config.distribution.groups.length,
         publishStatus: config.distribution.publishStatus,
+        introDelayMs: config.introDelayMs,
       },
       'submission queue polling started',
     );
@@ -69,21 +81,29 @@ export class SubmissionProcessor {
     this.recentErrors = this.recentErrors.slice(0, 20);
   }
 
-  optInUrl() {
-    if (config.optInUrl) return config.optInUrl;
-    const number = digits(this.connection.phoneNumber);
-    return number ? `https://wa.me/${number}?text=JOIN` : '';
-  }
-
   /**
    * Recipients come from the website's consented audience plus the operator's
    * explicit allowlist. Groups must be discovered, owner-authorized and
    * promotion-friendly. The bot's own number is never a destination.
+   *
+   * A paid package supplies a reach target. Only that many *unique* recipients
+   * are allocated per campaign; destinations already messaged in an earlier
+   * attempt are excluded, so a retry continues where it stopped instead of
+   * re-sending to reach the target. Authorized groups are included once each.
+   *
+   * `eligible` is the website's frequency gate. When supplied, only those
+   * phones are considered. `batchSize` limits one run so larger campaigns are
+   * spread across several controlled batches.
    */
-  buildDestinations() {
+  buildDestinations({ targetReach = 0, alreadySent = new Set(), eligible = null, batchSize = 0 } = {}) {
     const ownNumber = digits(this.connection.phoneNumber);
     const recipients = new Map();
     const groups = new Map();
+    const consented = new Set(
+      (this.audience?.recipients?.() || [])
+        .map((member) => digits(member.phone))
+        .filter(Boolean),
+    );
 
     const addRecipient = (phone, whatsappId) => {
       const number = digits(phone || whatsappId);
@@ -99,10 +119,16 @@ export class SubmissionProcessor {
       });
     };
 
-    for (const phone of config.distribution.recipients) addRecipient(phone, phone);
     for (const member of this.audience?.recipients?.() || []) {
       if (member.consentStatus && member.consentStatus !== 'subscribed') continue;
       addRecipient(member.phone, member.whatsappId);
+    }
+    // DISTRIBUTION_RECIPIENTS is an additional allowlist, never a way to
+    // message a number that has not opted in. Any entry not present in the
+    // consented audience is ignored.
+    for (const phone of config.distribution.recipients) {
+      const number = digits(phone);
+      if (consented.has(number)) addRecipient(phone, phone);
     }
 
     const addGroup = (value, { authorized = true, allowsPromotions = true } = {}) => {
@@ -127,10 +153,26 @@ export class SubmissionProcessor {
       });
     }
 
-    const recipientList = [...recipients.values()];
-    const groupList = [...groups.values()];
+    const reached = new Set(
+      [...alreadySent]
+        .filter((key) => key.startsWith('recipient:'))
+        .map((key) => key.slice('recipient:'.length)),
+    );
+    const remaining =
+      Number(targetReach) > 0 ? Math.max(0, Number(targetReach) - reached.size) : Number.POSITIVE_INFINITY;
+
+    let recipientList = [...recipients.values()]
+      .filter((item) => !alreadySent.has(sentKey('recipient', item.address)))
+      .filter((item) => !eligible || eligible.has(item.address))
+      .slice(0, remaining === Number.POSITIVE_INFINITY ? undefined : remaining);
+    if (batchSize > 0) recipientList = recipientList.slice(0, batchSize);
+    const groupList = [...groups.values()].filter(
+      (item) => !alreadySent.has(sentKey('group', item.address)),
+    );
     const statusAudience =
-      config.distribution.publishStatus && recipientList.length > 0
+      config.distribution.publishStatus &&
+      recipients.size > 0 &&
+      !alreadySent.has(sentKey('status', 'status@broadcast'))
         ? [{ type: 'status', address: 'status@broadcast' }]
         : [];
 
@@ -173,12 +215,93 @@ export class SubmissionProcessor {
   }
 
   async process(submission) {
-    const destinations = this.buildDestinations();
+    const alreadySent = new Set(
+      (submission.alreadySent || []).map((item) => sentKey(item.type, item.address)),
+    );
+    const targetReach = Number(submission.packageTarget) || 0;
+    const campaign = submission.campaign || null;
+    const campaignExpired = Boolean(
+      campaign?.expired === true ||
+        (campaign?.endsAt && Date.parse(campaign.endsAt) <= Date.now()),
+    );
+    // The website sweeps expired campaigns before claiming, but a batch may
+    // already be in progress when the period ends. Close it without sending.
+    if (campaignExpired) {
+      await this.client
+        .reportResult(submission.submissionId, {
+          workerId: this.workerId,
+          outcome: 'published',
+          error: '',
+          summary: {
+            target: Number(campaign?.targetReach) || targetReach,
+            uniqueReached: Number(campaign?.uniqueReached) || 0,
+            shortfall: Number(campaign?.remainingTarget) || 0,
+          },
+        })
+        .catch((error) =>
+          this.recordError(`Could not close the expired campaign: ${errorMessage(error)}`),
+        );
+      return;
+    }
+    const dailyRemaining = campaign
+      ? Math.max(0, Number(campaign.dailyRemaining) || 0)
+      : null;
+
+    // Build the full candidate set first, then apply the persisted frequency
+    // gate and take only one batch. This is what lets a Mega campaign run in
+    // controlled waves instead of messaging everyone at once.
+    const candidates = this.buildDestinations({ targetReach, alreadySent });
+    const candidateRecipients = candidates.filter((item) => item.type === 'recipient');
+    const candidateGroups = candidates.filter((item) => item.type === 'group');
+    const candidateStatus = candidates.filter((item) => item.type === 'status');
+    const cachedSettings = this.audience?.settings?.() || {};
+    let gate = {
+      settings: cachedSettings,
+      eligible: candidateRecipients.map((item) => item.address),
+      excluded: { ineligible: 0, daily: 0, weekly: 0, alreadyReceived: 0 },
+    };
+    if (candidateRecipients.length > 0) {
+      try {
+        gate = await this.client.checkEligibility(
+          submission.advertisementId,
+          candidateRecipients.map((item) => item.address),
+        );
+      } catch (error) {
+        const message = `Could not check recipient frequency limits: ${errorMessage(error)}`;
+        this.recordError(message);
+        await this.client
+          .reportResult(submission.submissionId, {
+            workerId: this.workerId,
+            outcome: 'failed',
+            error: message,
+            summary: { target: targetReach },
+          })
+          .catch(() => undefined);
+        return;
+      }
+    }
+
+    const eligibleSet = new Set(gate.eligible || []);
+    const eligibleCandidates = candidateRecipients.filter((item) => eligibleSet.has(item.address));
+    const configuredBatch = Math.max(1, Number(gate.settings?.batchSize) || 20);
+    // Never exceed the campaign's remaining slice for today. A one-month
+    // campaign therefore cannot empty its target in a single run.
+    const batchSize =
+      dailyRemaining === null
+        ? configuredBatch
+        : Math.max(0, Math.min(configuredBatch, dailyRemaining));
+    const recipientBatch = eligibleCandidates.slice(0, batchSize);
+    const frequencyPaused =
+      candidateRecipients.length > eligibleCandidates.length &&
+      (Number(gate.excluded?.daily) || 0) + (Number(gate.excluded?.weekly) || 0) > 0;
+    const destinations = [...recipientBatch, ...candidateGroups, ...candidateStatus];
     const startedAt = new Date().toISOString();
     this.current = {
       submissionId: submission.submissionId,
       advertisementId: submission.advertisementId,
       title: submission.title,
+      packageName: submission.packageName || '',
+      targetReach,
       startedAt,
       processed: 0,
       total: destinations.length,
@@ -199,13 +322,20 @@ export class SubmissionProcessor {
     heartbeat.unref?.();
 
     logger.info(
-      { submissionId: submission.submissionId, title: submission.title, destinations: destinations.length },
-      'processing advertisement submission',
+      {
+        submissionId: submission.submissionId,
+        title: submission.title,
+        package: submission.packageName || 'legacy',
+        targetReach,
+        destinations: destinations.length,
+        eligibleRecipients: eligibleCandidates.length,
+        excludedByFrequency: gate.excluded || null,
+        batchSize,
+        alreadySent: alreadySent.size,
+      },
+      'processing advertisement submission batch',
     );
 
-    const alreadySent = new Set(
-      (submission.alreadySent || []).map((item) => `${item.type}:${item.address}`),
-    );
     const results = [];
     let media = null;
     let fatal = '';
@@ -221,7 +351,22 @@ export class SubmissionProcessor {
       for (const destination of destinations) {
         if (this.leaseLost) break;
 
-        if (alreadySent.has(`${destination.type}:${destination.address}`)) {
+        // A STOP received after this batch was prepared still wins.
+        if (
+          destination.type === 'recipient' &&
+          this.audience?.isUnsubscribed?.(destination.address)
+        ) {
+          const skipped = {
+            ...this.resultFor(destination),
+            status: 'skipped',
+            error: 'Recipient opted out before this batch reached them.',
+          };
+          results.push(skipped);
+          this.current.processed += 1;
+          continue;
+        }
+
+        if (alreadySent.has(sentKey(destination.type, destination.address))) {
           const skipped = {
             ...this.resultFor(destination),
             status: 'skipped',
@@ -261,36 +406,73 @@ export class SubmissionProcessor {
       return;
     }
 
-    const attemptedSent = results.filter((item) => item.status === 'sent').length;
     const preservedCount = results.filter((item) => item.alreadySent).length;
-    // Destinations sent before a retry are still delivered for this
-    // submission, so they count toward the reported total.
+    const attemptedSent = results.filter((item) => item.status === 'sent').length;
     const sent = attemptedSent + preservedCount;
     const failed = results.filter((item) => item.status === 'failed').length;
     const skipped = results.filter((item) => item.status === 'skipped').length;
-    const preserved = preservedCount > 0;
+
+    // Unique recipients actually reached is measured from the persisted sends
+    // across attempts. A message accepted by WhatsApp is not a fabricated view.
+    const reached = new Set(
+      [...alreadySent]
+        .filter((key) => key.startsWith('recipient:'))
+        .map((key) => key.slice('recipient:'.length)),
+    );
+    for (const result of results) {
+      if (result.type === 'recipient' && result.status === 'sent') reached.add(result.address);
+    }
+    const uniqueReached = reached.size;
+    const shortfall = targetReach > 0 ? Math.max(0, targetReach - uniqueReached) : 0;
+
+    const targetMet = targetReach > 0 && uniqueReached >= targetReach;
+    // A scheduled campaign keeps running until its target is reached or its
+    // purchased period ends. When nothing is eligible today it is deferred,
+    // not silently marked complete with a shortfall.
+    const deferred =
+      !targetMet &&
+      !campaignExpired &&
+      (destinations.length === 0 || failed < destinations.length);
+    const outcome = campaignExpired
+      ? 'published'
+      : deferred
+        ? 'deferred'
+        : sent > 0 || (failed === 0 && preservedCount > 0)
+          ? 'published'
+          : 'failed';
+    const error =
+      fatal ||
+      (outcome === 'failed'
+        ? results.find((item) => item.error && !item.alreadySent)?.error ||
+          'No destination accepted the advertisement.'
+        : '');
+    const deferSeconds =
+      dailyRemaining !== null && dailyRemaining <= 0
+        ? secondsUntilUtcMidnight()
+        : frequencyPaused && sent === 0
+          ? 3600
+          : Math.max(15, Math.round(config.batchIntervalMs / 1000));
+
     const summary = {
       total: Math.max(results.length, destinations.length),
       sent,
       failed,
       skipped,
+      target: targetReach,
+      uniqueReached,
+      shortfall,
       destinations: results.map(({ alreadySent: _ignored, ...rest }) => rest),
     };
-    const outcome = sent > 0 || (failed === 0 && preserved) ? 'published' : 'failed';
-    const error =
-      fatal ||
-      (outcome === 'failed'
-        ? results.find((item) => item.error && !item.alreadySent)?.error || 'No destination accepted the advertisement.'
-        : '');
 
     try {
       await this.client.reportResult(submission.submissionId, {
         workerId: this.workerId,
         outcome,
         error: String(error || '').slice(0, 2000),
+        deferSeconds,
         summary,
       });
-      this.counts[outcome] += 1;
+      this.counts[outcome] = (this.counts[outcome] || 0) + 1;
       this.lastResult = {
         submissionId: submission.submissionId,
         title: submission.title,
@@ -298,9 +480,25 @@ export class SubmissionProcessor {
         sent,
         skipped,
         failed,
+        uniqueReached,
+        targetReach,
+        shortfall,
+        deferSeconds,
         at: new Date().toISOString(),
       };
-      logger.info({ submissionId: submission.submissionId, outcome, sent, skipped, failed }, 'submission result reported');
+      logger.info(
+        {
+          submissionId: submission.submissionId,
+          outcome,
+          sent,
+          skipped,
+          failed,
+          uniqueReached,
+          targetReach,
+          shortfall,
+        },
+        'submission result reported',
+      );
     } catch (reportError) {
       this.recordError(`Could not report the result: ${errorMessage(reportError)}`);
     }
@@ -314,9 +512,49 @@ export class SubmissionProcessor {
     };
   }
 
+  /**
+   * Refreshes cached WhatsApp profile metadata at most once per cache window.
+   * Never blocks or fails a delivery: names and pictures are a display nicety.
+   */
+  async syncRecipientProfile(address) {
+    const member = this.audience?.recipient?.(address);
+    const syncedAt = Date.parse(member?.profileSyncedAt || '');
+    if (Number.isFinite(syncedAt) && Date.now() - syncedAt < config.profileCacheMs) return;
+    const profile = await this.connection.profileFor?.(address);
+    if (!profile) return;
+    await this.audience.cacheProfile(address, profile);
+  }
+
+  /**
+   * First contact is a two-message sequence: a standalone introduction, then
+   * the advertisement 3-5 seconds later. The introduction is recorded before
+   * the advert is attempted, so a retry or restart never repeats it.
+   */
+  async ensureIntroduction(destination) {
+    const already = await this.audience.introAlreadySent(destination.address);
+    if (already) return;
+
+    const intro = await this.sender.sendIntro(destination.recipient);
+    const introId = intro?.key?.id;
+    if (!introId) throw new Error('WhatsApp did not return a message id for the introduction.');
+
+    try {
+      await this.audience.markIntroSent(destination.address, introId);
+    } catch (error) {
+      // The advert must still go out. The check-before-send on the next
+      // campaign is the authority, so a lost mark can only cause a repeat if
+      // the website was unreachable at this exact moment.
+      this.recordError(`Could not record the introduction: ${errorMessage(error)}`);
+      logger.error(
+        { address: destination.address, error: errorMessage(error) },
+        'could not persist first-contact introduction',
+      );
+    }
+
+    await sleep(config.introDelayMs);
+  }
+
   async deliver(submission, destination, media) {
-    // The website payload uses `message` for the advertisement body; the
-    // sender renders it as the caption description.
     const ad = {
       title: submission.title,
       description: submission.message,
@@ -326,6 +564,8 @@ export class SubmissionProcessor {
       instagramUrl: submission.instagramUrl,
       facebookUrl: submission.facebookUrl,
       otherSocialUrl: submission.otherSocialUrl,
+      // Campaign-specific signed redirect, so clicks are counted honestly.
+      trackingUrl: submission.trackingUrl || '',
       mediaType: submission.media?.type || null,
       mimeType: submission.media?.mimeType || null,
       includeContactCard: config.distribution.includeContactCard,
@@ -333,10 +573,27 @@ export class SubmissionProcessor {
     const options = {
       media,
       includeContactCard: config.distribution.includeContactCard,
-      // Group posts invite members to opt in themselves. Private messages and
-      // Status posts do not carry the invitation.
-      optInUrl: destination.type === 'group' ? this.optInUrl() : '',
     };
+
+    if (destination.type === 'recipient') {
+      try {
+        await this.syncRecipientProfile(destination.address);
+      } catch (error) {
+        logger.warn(
+          { address: destination.address, error: errorMessage(error) },
+          'could not cache the recipient profile',
+        );
+      }
+      try {
+        await this.ensureIntroduction(destination);
+      } catch (error) {
+        return {
+          ...this.resultFor(destination),
+          status: 'failed',
+          error: `Introduction failed: ${errorMessage(error)}`.slice(0, 500),
+        };
+      }
+    }
 
     for (let attempt = 1; attempt <= config.maxRetries; attempt += 1) {
       if (this.leaseLost || this.stopping) {

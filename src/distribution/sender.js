@@ -19,6 +19,13 @@ export function groupJid(group) {
 
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
+/** The first-contact introduction. Deliberately separate from any advert. */
+export const INTRO_MESSAGE =
+  "Hi! 👋 I'm Quick Ads, your advertising and discovery service.\n\n" +
+  'Nice to meet you! Save our contact so you can easily find us and discover exciting products, services, offers and businesses.\n\n' +
+  "We'll occasionally share interesting advertisements and opportunities with you.\n\n" +
+  'Welcome to Quick Ads! ✨';
+
 export function normalizeMime(value) {
   const mime = String(value || '').split(';')[0].trim().toLowerCase();
   if (mime === 'image/jpg' || mime === 'image/pjpeg') return 'image/jpeg';
@@ -27,41 +34,79 @@ export function normalizeMime(value) {
 
 function socialLinks(ad) {
   const links = [];
-  if (ad.websiteUrl) links.push(ad.websiteUrl);
+  // The campaign-specific redirect counts a genuine click and then forwards
+  // the visitor to the advertiser's website (or WhatsApp contact).
+  if (ad.trackingUrl) links.push(ad.trackingUrl);
+  else if (ad.websiteUrl) links.push(ad.websiteUrl);
   for (const value of [ad.instagramUrl, ad.facebookUrl, ad.otherSocialUrl]) {
     if (value) links.push(value);
   }
   return [...new Set(links)].slice(0, 4);
 }
 
-export function buildCaption(ad, { optInUrl = '' } = {}) {
-  const parts = [`*${ad.title || 'Advertisement'}*`];
+function contactBlock(ad, { labelled = true } = {}) {
+  const number = digits(ad.whatsappNumber || ad.contactPhone);
+  if (!number) return '';
+  return labelled
+    ? `📞 *Contact:* +${number}\nhttps://wa.me/${number}`
+    : `+${number}\nhttps://wa.me/${number}`;
+}
+
+/**
+ * Group advertisements. A group receives the advert directly: there is no
+ * Quick Ads introduction, no opt-in invitation and no unsubscribe footer.
+ */
+export function buildGroupCaption(ad) {
+  const parts = ['*NEW ON QUICK ADS* ✨', `*${ad.title || 'Advertisement'}*`];
   if (ad.description) parts.push(ad.description);
 
-  const number = digits(ad.whatsappNumber || ad.contactPhone);
-  if (number) parts.push(`Contact: +${number}\nhttps://wa.me/${number}`);
+  const contact = contactBlock(ad);
+  if (contact) parts.push(contact);
 
   const links = socialLinks(ad);
-  if (links.length) parts.push(links.join('\n'));
-
-  // Only group posts carry the invitation: people who choose to message the
-  // account then opt in deliberately instead of being added automatically.
-  if (optInUrl) {
-    parts.push(`Want more offers like this? Message Quick Ads to subscribe: ${optInUrl}\nReply STOP to unsubscribe.`);
-  }
+  if (links.length) parts.push(links.map((link) => `🔗 ${link}`).join('\n'));
 
   return parts.join('\n\n').slice(0, 1024);
 }
 
-export function buildText(ad) {
-  return buildCaption(ad).slice(0, 4000);
+/** Individual advertisements. Warm, concise, and never an unsubscribe footer. */
+export function buildIndividualCaption(ad) {
+  const parts = ['Hi 👋 Here is something new from Quick Ads.', `*${ad.title || 'Advertisement'}*`];
+  if (ad.description) parts.push(ad.description);
+
+  const contact = contactBlock(ad);
+  if (contact) parts.push(contact);
+
+  const links = socialLinks(ad);
+  if (links.length) parts.push(links.map((link) => `🔗 ${link}`).join('\n'));
+
+  return parts.join('\n\n').slice(0, 1024);
 }
 
-async function mediaContent(ad, prepared, options) {
+/** Status posts keep the advert readable without a personal greeting. */
+export function buildStatusCaption(ad) {
+  const parts = ['*NEW ON QUICK ADS* ✨', `*${ad.title || 'Advertisement'}*`];
+  if (ad.description) parts.push(ad.description);
+  const contact = contactBlock(ad);
+  if (contact) parts.push(contact);
+  const links = socialLinks(ad);
+  if (links.length) parts.push(links.map((link) => `🔗 ${link}`).join('\n'));
+  return parts.join('\n\n').slice(0, 1024);
+}
+
+/** Backwards-compatible alias used by older callers/tests. */
+export function buildCaption(ad) {
+  return buildIndividualCaption(ad);
+}
+
+export function buildText(ad) {
+  return buildGroupCaption(ad).slice(0, 4000);
+}
+
+async function mediaContent(ad, prepared, caption) {
   const media = prepared || (ad.mediaUrl && ad.mediaType ? await downloadMedia(ad.mediaUrl) : null);
   if (!media) return null;
 
-  const caption = buildCaption(ad, options);
   const mime = normalizeMime(ad.mimeType || media.contentType);
 
   if (ad.mediaType === 'video') {
@@ -92,7 +137,7 @@ async function mediaContent(ad, prepared, options) {
 
 function vcard(ad) {
   const number = digits(ad.whatsappNumber || ad.contactPhone);
-  const name = String(ad.advertiserName || ad.title || 'Advertiser').replace(/[\n\r;]/g, ' ');
+  const name = String(ad.advertiserName || ad.title || 'Advertiser').replace(/[\n\r;,:]/g, ' ').trim();
   return [
     'BEGIN:VCARD',
     'VERSION:3.0',
@@ -108,9 +153,9 @@ export class MessageSender {
     this.connection = connection;
   }
 
-  async sendToJid(jid, ad, { statusJids = [], media = null, includeContactCard = true, optInUrl = '' } = {}) {
+  async sendToJid(jid, ad, { caption, media = null, includeContactCard = true, statusJids = [] } = {}) {
     const isStatus = jid === 'status@broadcast';
-    const content = (await mediaContent(ad, media, { optInUrl })) || { text: buildText(ad) };
+    const content = (await mediaContent(ad, media, caption)) || { text: caption };
     const options = isStatus
       ? { statusJidList: [...new Set(statusJids)].filter(Boolean) }
       : {};
@@ -139,12 +184,23 @@ export class MessageSender {
     return sent;
   }
 
+  /** First-contact introduction: always a separate WhatsApp text message. */
+  async sendIntro(recipient) {
+    return this.connection.sendMessage(recipientJid(recipient), { text: INTRO_MESSAGE });
+  }
+
   async sendToRecipient(recipient, ad, options = {}) {
-    return this.sendToJid(recipientJid(recipient), ad, options);
+    return this.sendToJid(recipientJid(recipient), ad, {
+      ...options,
+      caption: buildIndividualCaption(ad),
+    });
   }
 
   async sendToGroup(group, ad, options = {}) {
-    return this.sendToJid(groupJid(group), ad, options);
+    return this.sendToJid(groupJid(group), ad, {
+      ...options,
+      caption: buildGroupCaption(ad),
+    });
   }
 
   async sendToStatus(recipients, ad, options = {}) {
@@ -157,6 +213,10 @@ export class MessageSender {
         }
       })
       .filter(Boolean);
-    return this.sendToJid('status@broadcast', ad, { ...options, statusJids });
+    return this.sendToJid('status@broadcast', ad, {
+      ...options,
+      caption: buildStatusCaption(ad),
+      statusJids,
+    });
   }
 }

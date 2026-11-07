@@ -52,13 +52,22 @@ export const config = {
   authDir: path.resolve(process.env.WHATSAPP_AUTH_DIR || path.join(dataDir, 'auth')),
   logLevel: process.env.LOG_LEVEL || 'info',
   messageDelayMs: positiveInt('MESSAGE_DELAY_MS', 2500),
+  // First contact: introduction, then the advertisement 3-5 seconds later.
+  introDelayMs: Math.min(5000, Math.max(3000, positiveInt('FIRST_CONTACT_DELAY_MS', 4000))),
+  // Larger campaigns are spread over batches; a deferred batch resumes after
+  // this pause rather than blasting the whole audience in one run.
+  batchIntervalMs: Math.max(15_000, positiveInt('BATCH_INTERVAL_MS', 60_000)),
+  // Public website used in friendly invitations and fallback messages.
+  websiteUrl: (process.env.QUICK_ADS_WEBSITE_URL?.trim() || mainAppUrl).replace(/\/$/, ''),
   maxRetries: Math.min(positiveInt('SUBMISSION_MAX_RETRIES', 3), 6),
   pollIntervalMs: positiveInt('POLL_INTERVAL_MS', 15_000),
   heartbeatMs: positiveInt('LEASE_HEARTBEAT_MS', 120_000),
   mediaWaitMs: positiveInt('CONNECTION_WAIT_MS', 300_000),
   audienceCacheMs: positiveInt('AUDIENCE_CACHE_MS', 30_000),
+  // Recipient names/pictures are cached for a week by default. This avoids
+  // repeated WhatsApp profile requests while still picking up changes.
+  profileCacheMs: positiveInt('PROFILE_CACHE_MS', 7 * 24 * 60 * 60 * 1000),
   groupSyncIntervalMs: positiveInt('GROUP_SYNC_INTERVAL_MS', 600_000),
-  optInUrl: process.env.OPT_IN_URL?.trim() || '',
   ownerPassword,
   ownerSessionSecret: process.env.OWNER_SESSION_SECRET?.trim() || secret,
   publicUrl: process.env.PUBLIC_URL?.trim() || '',

@@ -20,6 +20,9 @@ const styles = `
   .pill.connected,.pill.published,.pill.sent { background:#dcfce7; color:#166534; }
   .pill.qr,.pill.connecting,.pill.pending,.pill.processing { background:#fef3c7; color:#92400e; }
   .pill.error,.pill.failed,.pill.disconnected { background:#fee2e2; color:#991b1b; }
+  .pill.approved { background:#dcfce7; color:#166534; }
+  .pill.rejected { background:#fee2e2; color:#991b1b; }
+  input[type=checkbox] { width:auto; }
   button { border:1px solid var(--line); background:#fff; border-radius:8px; padding:9px 14px; font:inherit; cursor:pointer; }
   button.primary { background:var(--orange); border-color:var(--orange); color:#fff; font-weight:600; }
   button.danger { color:#b91c1c; border-color:#fecaca; }
@@ -113,6 +116,34 @@ export function dashboardPage({ publicUrl = '' } = {}) {
   </div>
 
   <div class="card">
+    <h2>Auto approval & frequency</h2>
+    <div class="row">
+      <div class="grow">
+        <label style="display:flex;align-items:center;gap:8px;color:var(--ink)">
+          <input id="auto-approve" type="checkbox">
+          <span>Auto Approve <b id="auto-state"></b></span>
+        </label>
+        <p class="muted">When on, eligible opt-ins and promotion-friendly groups are approved automatically. When off, requests wait for review below.</p>
+      </div>
+      <div><label for="daily-limit">Ads / recipient / day</label><input id="daily-limit" type="number" min="0" max="10" step="1"></div>
+      <div><label for="weekly-limit">Ads / rolling 7 days</label><input id="weekly-limit" type="number" min="1" max="20" step="1"></div>
+      <div><label for="batch-size">Batch size</label><input id="batch-size" type="number" min="1" max="100" step="1"></div>
+      <div style="align-self:flex-end"><button id="save-settings" class="primary">Save settings</button></div>
+    </div>
+    <div id="settings-note" class="ok" style="display:none;margin-top:12px"></div>
+    <div class="grid" id="approval-counts" style="margin-top:16px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Recipient approvals</h2>
+    <p class="muted">Only approved recipients receive promotional advertisements. Rejecting a request keeps the contact record and any STOP preference.</p>
+    <div style="overflow-x:auto;margin-top:12px"><table>
+      <thead><tr><th>Recipient</th><th>Consent</th><th>Approval</th><th></th></tr></thead>
+      <tbody id="recipient-rows"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody>
+    </table></div>
+  </div>
+
+  <div class="card">
     <h2>Distribution groups</h2>
     <p class="muted">Groups the Quick Ads account has already joined. Authorize a group only where promotional posts are permitted; the bot never joins groups by itself.</p>
     <div style="overflow-x:auto;margin-top:12px"><table>
@@ -158,6 +189,95 @@ function audienceRows(counts) {
   }
 }
 
+function approvalRows(counts) {
+  const grid = $('approval-counts');
+  if (!grid) return;
+  grid.textContent = '';
+  for (const [label, value] of [
+    ['Approved recipients', counts && counts.approved],
+    ['Pending approvals', counts && counts.approvalPending],
+    ['Rejected / restricted', counts && counts.rejected],
+  ]) {
+    const div = document.createElement('div'); div.className = 'stat';
+    const b = document.createElement('b'); b.textContent = String(value || 0);
+    const span = document.createElement('span'); span.className = 'muted'; span.textContent = label;
+    div.append(b, span); grid.append(div);
+  }
+}
+
+async function loadAudience() {
+  try {
+    const data = await api('/owner/audience');
+    audienceRows(data.counts);
+    approvalRows(data.counts);
+    const body = $('recipient-rows');
+    body.textContent = '';
+    const recipients = (data.recipients || []).slice(0, 100);
+    if (recipients.length === 0) {
+      const tr = document.createElement('tr'); const td = document.createElement('td');
+      td.colSpan = 4; td.className = 'muted';
+      td.textContent = 'No recipients have contacted the service yet.';
+      tr.append(td); body.append(tr); return;
+    }
+    for (const recipient of recipients) {
+      const tr = document.createElement('tr');
+      const person = document.createElement('td');
+      const name = document.createElement('div'); name.textContent = recipient.displayName || 'WhatsApp contact';
+      const phone = document.createElement('code'); phone.textContent = '+' + recipient.phone;
+      person.append(name, document.createElement('div'), phone);
+      const consent = document.createElement('td');
+      const consentBadge = document.createElement('span'); pill(consentBadge, recipient.consentStatus); consent.append(consentBadge);
+      const approval = document.createElement('td');
+      const approvalBadge = document.createElement('span'); pill(approvalBadge, recipient.approvalStatus); approval.append(approvalBadge);
+      if (recipient.approvedAt) {
+        const at = document.createElement('div'); at.className = 'muted';
+        at.textContent = new Date(recipient.approvedAt).toLocaleDateString();
+        approval.append(at);
+      }
+      const action = document.createElement('td');
+      const actions = document.createElement('div'); actions.className = 'actions'; actions.style.marginTop = '0';
+      if (recipient.approvalStatus !== 'approved') {
+        const approve = document.createElement('button'); approve.className = 'primary'; approve.textContent = 'Approve';
+        approve.onclick = () => api('/owner/audience/approve', { method: 'POST', body: JSON.stringify({ phone: recipient.phone, approve: true }) })
+          .then(loadAudience).catch((error) => alert(error.message));
+        actions.append(approve);
+      }
+      if (recipient.approvalStatus !== 'rejected') {
+        const reject = document.createElement('button'); reject.className = 'danger'; reject.textContent = 'Reject';
+        reject.onclick = () => api('/owner/audience/approve', { method: 'POST', body: JSON.stringify({ phone: recipient.phone, approve: false }) })
+          .then(loadAudience).catch((error) => alert(error.message));
+        actions.append(reject);
+      }
+      action.append(actions);
+      tr.append(person, consent, approval, action);
+      body.append(tr);
+    }
+  } catch (error) {
+    $('recipient-rows').innerHTML = '';
+    const tr = document.createElement('tr'); const td = document.createElement('td');
+    td.colSpan = 4; td.className = 'error'; td.textContent = error.message;
+    tr.append(td); $('recipient-rows').append(tr);
+  }
+}
+
+function autoLabel() {
+  $('auto-state').textContent = $('auto-approve').checked ? 'ON' : 'OFF';
+}
+
+async function loadSettings() {
+  try {
+    const data = await api('/owner/settings');
+    const settings = data.settings || {};
+    $('auto-approve').checked = Boolean(settings.autoApprove);
+    $('daily-limit').value = String(settings.dailyAdLimit ?? 1);
+    $('weekly-limit').value = String(settings.weeklyAdLimit ?? 3);
+    $('batch-size').value = String(settings.batchSize ?? 20);
+    autoLabel();
+  } catch (error) {
+    showError('settings-note', error.message);
+  }
+}
+
 async function loadGroups() {
   try {
     const data = await api('/owner/groups');
@@ -181,7 +301,11 @@ async function loadGroups() {
       const status = document.createElement('td');
       const badge = document.createElement('span'); pill(badge, group.status); status.append(badge);
       const promotions = document.createElement('td');
-      promotions.textContent = group.authorized ? (group.allowsPromotions ? 'Authorized' : 'No promotions') : 'Not authorized';
+      promotions.textContent = group.approvalStatus === 'rejected'
+        ? 'Rejected'
+        : group.authorized
+          ? (group.allowsPromotions ? 'Authorized' : 'No promotions')
+          : 'Pending approval';
       const action = document.createElement('td');
       const button = document.createElement('button');
       if (group.authorized) {
@@ -291,9 +415,35 @@ $('reset').onclick = () => {
 $('pair').onclick = () => api('/owner/pairing', { method: 'POST', body: JSON.stringify({ phoneNumber: $('phone-input').value }) })
   .then(refresh).catch((e) => alert(e.message));
 $('logout').onclick = () => fetch('/owner/logout', { method: 'POST', headers: { 'x-owner-console': '1' } }).then(() => { location.href = '/'; });
+$('auto-approve').onchange = autoLabel;
+$('save-settings').onclick = () => {
+  $('settings-note').style.display = 'none';
+  api('/owner/settings', {
+    method: 'POST',
+    body: JSON.stringify({
+      autoApprove: $('auto-approve').checked,
+      dailyAdLimit: Number($('daily-limit').value),
+      weeklyAdLimit: Number($('weekly-limit').value),
+      batchSize: Number($('batch-size').value),
+    }),
+  }).then((data) => {
+    const settings = data.settings || {};
+    $('auto-approve').checked = Boolean(settings.autoApprove);
+    $('daily-limit').value = String(settings.dailyAdLimit);
+    $('weekly-limit').value = String(settings.weeklyAdLimit);
+    $('batch-size').value = String(settings.batchSize);
+    autoLabel();
+    const note = $('settings-note');
+    note.textContent = 'Settings saved. New approvals and deliveries use these limits immediately.';
+    note.style.display = 'block';
+    loadAudience();
+  }).catch((error) => alert(error.message));
+};
 
 refresh();
 loadGroups();
+loadAudience();
+loadSettings();
 timer = setInterval(refresh, 8000);
 window.addEventListener('beforeunload', () => clearInterval(timer));
 </script>
