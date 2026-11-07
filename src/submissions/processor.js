@@ -5,6 +5,7 @@ import { logger } from '../logger.js';
 import { downloadMedia } from '../media/download.js';
 import { RateLimiter } from '../queue/rate-limiter.js';
 import { MessageSender } from '../distribution/sender.js';
+import { DistributionIntelligence } from '../intelligence/engine.js';
 import { errorMessage, isPermanentWhatsAppError } from '../utils/errors.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -38,6 +39,7 @@ export class SubmissionProcessor {
     this.sender = sender || new MessageSender(connection);
     this.audience = audience;
     this.workerId = `${os.hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
+    this.intelligence = new DistributionIntelligence({ batchIntervalMs: config.batchIntervalMs });
     this.limiter = new RateLimiter(config.messageDelayMs);
     this.timer = null;
     this.busy = false;
@@ -57,6 +59,7 @@ export class SubmissionProcessor {
     this.pendingReceipts = new Map();
     this.receiptTimer = null;
     this.unsubscribeReceipts = null;
+    this.intelligence.setConnection(this.connection.isConnected());
   }
 
   start() {
@@ -188,6 +191,7 @@ export class SubmissionProcessor {
 
   async tick() {
     if (this.busy || this.stopping) return;
+    this.intelligence.setConnection(this.connection.isConnected());
     // Refresh the consented audience (cached) before deciding whether there
     // is anywhere legitimate to deliver to.
     await this.audience.refresh();
@@ -195,6 +199,7 @@ export class SubmissionProcessor {
     if (destinations.length === 0) {
       this.lastError =
         'No authorized distribution destinations yet. Wait for opted-in recipients or authorize a group in the owner console.';
+      this.intelligence.noteIdle('Monitoring paid campaigns. No eligible recipient pool is available right now.');
       // An empty audience must not stop an expired campaign from being claimed
       // and closed. Throttle these claims so polling does not continuously
       // requeue the same campaign while there is nobody to message.
@@ -204,19 +209,25 @@ export class SubmissionProcessor {
       this.lastEmptyClaimAt = 0;
       if (!this.connection.isConnected()) {
         this.lastError = 'Waiting for the WhatsApp connection before claiming submissions.';
+        this.intelligence.setConnection(false);
         return;
       }
+      this.intelligence.setConnection(true);
     }
 
     this.busy = true;
     try {
       const data = await this.client.claimSubmission(this.workerId);
       const submission = data?.submission;
-      if (!submission) return;
+      if (!submission) {
+        this.intelligence.noteIdle('Monitoring paid campaigns. No batch is due right now.');
+        return;
+      }
       this.lastError = '';
       await this.process(submission);
     } catch (error) {
       this.recordError(errorMessage(error));
+      this.intelligence.setPhase('error', this.lastError || 'The distribution cycle could not complete.');
       logger.error({ error: this.lastError }, 'submission claim failed');
     } finally {
       this.busy = false;
@@ -233,6 +244,7 @@ export class SubmissionProcessor {
     );
     const targetReach = Number(submission.packageTarget) || 0;
     const campaign = submission.campaign || null;
+    this.intelligence.beginCampaign(submission, campaign);
     const campaignExpired = Boolean(
       campaign?.expired === true ||
         (campaign?.endsAt && Date.parse(campaign.endsAt) <= Date.now()),
@@ -254,6 +266,10 @@ export class SubmissionProcessor {
         .catch((error) =>
           this.recordError(`Could not close the expired campaign: ${errorMessage(error)}`),
         );
+      this.intelligence.setPhase(
+        'completed',
+        `Campaign period ended with ${Number(campaign?.uniqueReached) || 0} unique recipients reached.`,
+      );
       return;
     }
     const dailyRemaining = campaign
@@ -296,18 +312,44 @@ export class SubmissionProcessor {
 
     const eligibleSet = new Set(gate.eligible || []);
     const eligibleCandidates = candidateRecipients.filter((item) => eligibleSet.has(item.address));
-    const configuredBatch = Math.max(1, Number(gate.settings?.batchSize) || 20);
-    // Never exceed the campaign's remaining slice for today. A one-month
-    // campaign therefore cannot empty its target in a single run.
-    const batchSize =
-      dailyRemaining === null
-        ? configuredBatch
-        : Math.max(0, Math.min(configuredBatch, dailyRemaining));
-    const recipientBatch = eligibleCandidates.slice(0, batchSize);
+    const profiles = {};
+    for (const candidate of eligibleCandidates) {
+      profiles[candidate.address] = {
+        ...(this.audience?.recipient?.(candidate.address) || {}),
+        ...(gate.profiles?.[candidate.address] || {}),
+      };
+    }
+    const performance = submission.campaign?.performance || {};
+    const attempted = (Number(performance.sent) || 0) + (Number(performance.failed) || 0);
+    const failureRate = attempted > 0 ? (Number(performance.failed) || 0) / attempted : 0;
+    const plan = this.intelligence.plan({
+      submission,
+      campaign,
+      targetReach,
+      reached: Number(campaign?.uniqueReached) || 0,
+      dailyQuota: Number(campaign?.dailyQuota) || 0,
+      dailyRemaining,
+      candidateCount: candidateRecipients.length,
+      eligibleCandidates,
+      excluded: gate.excluded,
+      settings: gate.settings,
+      profiles,
+      failureRate,
+    });
+    const batchSize = plan.batchSize;
+    const byAddress = new Map(eligibleCandidates.map((candidate) => [candidate.address, candidate]));
+    const recipientBatch = plan.addresses.map((address) => byAddress.get(address)).filter(Boolean);
     const frequencyPaused =
       candidateRecipients.length > eligibleCandidates.length &&
       (Number(gate.excluded?.daily) || 0) + (Number(gate.excluded?.weekly) || 0) > 0;
     const destinations = [...recipientBatch, ...candidateGroups, ...candidateStatus];
+    this.intelligence.setPhase(
+      'distributing',
+      destinations.length
+        ? `Dispatching ${recipientBatch.length} individual message${recipientBatch.length === 1 ? '' : 's'} in a controlled batch.`
+        : 'No destination is ready for this cycle.',
+      { event: false },
+    );
     const startedAt = new Date().toISOString();
     this.current = {
       submissionId: submission.submissionId,
@@ -375,6 +417,7 @@ export class SubmissionProcessor {
             error: 'Recipient opted out before this batch reached them.',
           };
           results.push(skipped);
+          this.intelligence.recordSkipped();
           this.current.processed += 1;
           continue;
         }
@@ -387,18 +430,23 @@ export class SubmissionProcessor {
             error: 'Already sent in an earlier attempt; skipped to avoid a duplicate.',
           };
           results.push(skipped);
+          this.intelligence.recordSkipped();
           this.current.processed += 1;
           continue;
         }
 
         if (!(await this.waitForConnection())) {
           fatal = 'WhatsApp stayed disconnected while the submission was processing.';
+          this.intelligence.recordFailure(destination, fatal);
           results.push({ ...this.resultFor(destination), status: 'failed', error: fatal });
           break;
         }
         if (!(await this.limiter.wait(() => this.leaseLost || this.stopping))) break;
 
         const result = await this.deliver(submission, destination, media);
+        if (result.status === 'sent') this.intelligence.recordDispatch(destination);
+        else if (result.status === 'failed') this.intelligence.recordFailure(destination, result.error);
+        else this.intelligence.recordSkipped();
         results.push(result);
         this.recentDestinations.unshift(result);
         this.recentDestinations = this.recentDestinations.slice(0, 30);
@@ -499,6 +547,16 @@ export class SubmissionProcessor {
         deferSeconds,
         at: new Date().toISOString(),
       };
+      this.intelligence.completeBatch({
+        outcome,
+        sent,
+        failed,
+        skipped,
+        uniqueReached,
+        targetReach,
+        deferSeconds,
+        error,
+      });
       logger.info(
         {
           submissionId: submission.submissionId,
@@ -514,6 +572,7 @@ export class SubmissionProcessor {
       );
     } catch (reportError) {
       this.recordError(`Could not report the result: ${errorMessage(reportError)}`);
+      this.intelligence.setPhase('error', 'The batch result could not be saved to the website.');
     }
   }
 
@@ -667,6 +726,7 @@ export class SubmissionProcessor {
       submissionId: submission.submissionId,
       address: destination.address,
       type: destination.type,
+      recipientId: destination.recipient?.recipientId || undefined,
     });
     if (this.sentMessages.size > MAX_TRACKED_MESSAGES) {
       this.sentMessages.delete(this.sentMessages.keys().next().value);
@@ -693,9 +753,13 @@ export class SubmissionProcessor {
     this.receiptTimer = null;
     if (this.pendingReceipts.size === 0) return;
     const receipts = [...this.pendingReceipts.entries()].map(([messageId, status]) => ({ messageId, status }));
+    const contexts = new Map(
+      receipts.map((receipt) => [receipt.messageId, this.sentMessages.get(receipt.messageId)]),
+    );
     this.pendingReceipts.clear();
     try {
       await this.client.reportReceipts(receipts);
+      this.intelligence.recordReceipts(receipts, contexts);
     } catch (error) {
       // Receipts are an enhancement, not the delivery record. Losing a batch
       // must not affect the advertisement's published status.
@@ -726,6 +790,7 @@ export class SubmissionProcessor {
       lastResult: this.lastResult,
       recentErrors: this.recentErrors,
       recentDestinations: this.recentDestinations,
+      intelligence: this.intelligence.snapshot(),
     };
   }
 

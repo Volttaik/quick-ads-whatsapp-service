@@ -13,7 +13,9 @@ export class AudienceRegistry {
     this.snapshot = { recipients: [], groups: [], unsubscribed: new Set(), at: 0 };
     // Safe defaults until the website returns the persisted settings.
     this.settingsSnapshot = {
-      autoApprove: true,
+      // The website is authoritative. This matches its safe default until the
+      // persisted setting is loaded.
+      autoApprove: false,
       dailyAdLimit: 1,
       weeklyAdLimit: 3,
       batchSize: 20,

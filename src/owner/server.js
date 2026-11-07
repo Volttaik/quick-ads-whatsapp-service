@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import QRCode from 'qrcode';
 import { config } from '../config.js';
@@ -12,6 +13,79 @@ const MAX_BODY = 16 * 1024;
 const loginAttempts = new Map();
 const revokedTokens = new Set();
 let qrCache = { value: '', dataUrl: null };
+const assetCache = new Map();
+const DASHBOARD_ASSET = new URL('./dashboard.js', import.meta.url);
+const THREE_ASSET = new URL('../../node_modules/three/build/three.module.js', import.meta.url);
+const THREE_CORE_ASSET = new URL('../../node_modules/three/build/three.core.js', import.meta.url);
+
+async function sendAsset(response, url, contentType, cacheControl = 'public, max-age=300') {
+  const key = url.href;
+  let body = assetCache.get(key);
+  if (!body) {
+    body = await readFile(url);
+    assetCache.set(key, body);
+  }
+  response.writeHead(200, {
+    'content-type': contentType,
+    'content-length': body.length,
+    'cache-control': cacheControl,
+    'x-content-type-options': 'nosniff',
+  });
+  response.end(body);
+}
+
+function hashNode(value) {
+  return createHash('sha256').update(String(value || '')).digest('hex').slice(0, 16);
+}
+
+function buildNetwork(records, engine, counts) {
+  const selectedIds = new Set(engine?.selectedRecipientIds?.() || []);
+  const selectedPhones = new Set(engine?.selectedPhonesSnapshot?.() || []);
+  const list = Array.isArray(records) ? records : [];
+  const limit = 1200;
+  const stride = Math.max(1, Math.ceil(list.length / limit));
+  const sampled = list.filter((_, index) => index % stride === 0).slice(0, limit);
+  const nodes = sampled.map((recipient) => {
+    const phone = String(recipient.phone || '').replace(/\D/g, '');
+    const eligible = recipient.consentStatus === 'subscribed' && recipient.approvalStatus === 'approved';
+    const lastAt = Date.parse(recipient.lastAdvertisementAt || '');
+    return {
+      key: hashNode(recipient.id || phone),
+      eligible,
+      recent: Number.isFinite(lastAt) && Date.now() - lastAt < 7 * 86_400_000,
+      selected: selectedIds.has(recipient.id) || selectedPhones.has(phone),
+    };
+  });
+  return {
+    total: Number(counts?.totalRecipients) || list.length,
+    eligible: Number(counts?.eligible) || 0,
+    subscribed: Number(counts?.subscribed) || 0,
+    approved: Number(counts?.approved) || 0,
+    unsubscribed: Number(counts?.unsubscribed) || 0,
+    nodes,
+    sampled: nodes.length,
+    truncated: list.length > nodes.length,
+  };
+}
+
+function sanitizeProcessorStatus(processor) {
+  // The command-centre browser never needs raw destination addresses or raw
+  // provider errors. Keep those in the server process, not in the page.
+  const { recentDestinations, recentErrors, lastError, ...safe } = processor || {};
+  return { ...safe, recentDestinations: [] };
+}
+
+function sanitizeIntelligence(intelligence) {
+  if (!intelligence) return null;
+  return {
+    ...intelligence,
+    recentRecipients: (intelligence.recentRecipients || []).map(({ phone, id, ...recipient }) => recipient),
+    recentGroupPosts: (intelligence.recentGroupPosts || []).map(({ groupJid, ...post }) => ({
+      ...post,
+      groupName: post.groupName || 'Authorized group',
+    })),
+  };
+}
 
 function sendJson(response, status, payload) {
   const body = JSON.stringify(payload);
@@ -205,6 +279,39 @@ export function createOwnerServer({ connection, processor, client, audience }) {
 
       const authed = isAuthed(request);
 
+      // Static dashboard assets do not contain secrets. They are separate so
+      // the browser can load the Three.js module without a build step.
+      if (
+        method === 'GET' &&
+        (path === '/owner/dashboard.js' ||
+          path === '/owner/vendor/three.module.js' ||
+          path === '/owner/vendor/three.core.js')
+      ) {
+        try {
+          if (path === '/owner/dashboard.js') {
+            await sendAsset(response, DASHBOARD_ASSET, 'text/javascript; charset=utf-8', 'no-cache');
+          } else if (path === '/owner/vendor/three.core.js') {
+            await sendAsset(
+              response,
+              THREE_CORE_ASSET,
+              'text/javascript; charset=utf-8',
+              'public, max-age=86400, immutable',
+            );
+          } else {
+            await sendAsset(
+              response,
+              THREE_ASSET,
+              'text/javascript; charset=utf-8',
+              'public, max-age=86400, immutable',
+            );
+          }
+        } catch (error) {
+          logger.error({ asset: path, error: errorMessage(error) }, 'owner dashboard asset unavailable');
+          sendJson(response, 503, { error: 'Dashboard asset unavailable. Ensure npm dependencies are installed.' });
+        }
+        return;
+      }
+
       if (method === 'GET' && (path === '/' || path === '/owner')) {
         if (!authed) {
           sendHtml(response, config.ownerPassword ? 200 : 503, loginPage({ configured: Boolean(config.ownerPassword) }));
@@ -276,6 +383,45 @@ export function createOwnerServer({ connection, processor, client, audience }) {
         return;
       }
 
+      if (method === 'GET' && path === '/owner/command') {
+        const [queueResult, intelligenceResult, audienceResult] = await Promise.allSettled([
+          client.queueStats(),
+          client.recipientIntelligence(),
+          client.listAllAudience(),
+        ]);
+        const snapshot = connection.snapshot();
+        const { qr, ...safeSnapshot } = snapshot;
+        const dataUrl = await qrDataUrl(qr).catch(() => null);
+        const intelligence =
+          intelligenceResult.status === 'fulfilled' ? sanitizeIntelligence(intelligenceResult.value) : null;
+        const records = audienceResult.status === 'fulfilled' ? audienceResult.value.recipients || [] : [];
+        const engine = processor.intelligence.snapshot();
+        sendJson(response, 200, {
+          generatedAt: new Date().toISOString(),
+          connection: { ...safeSnapshot, qrDataUrl: dataUrl },
+          processor: sanitizeProcessorStatus(processor.status()),
+          engine,
+          audience: audience?.status?.() || null,
+          settings: audience?.settings?.() || null,
+          queue: queueResult.status === 'fulfilled' ? queueResult.value : null,
+          queueError:
+            queueResult.status === 'rejected'
+              ? `Could not read the submission queue: ${errorMessage(queueResult.reason)}`
+              : '',
+          intelligence,
+          network: buildNetwork(records, processor.intelligence, intelligence?.counts),
+        });
+        return;
+      }
+
+      if (method === 'GET' && path === '/owner/engine') {
+        sendJson(response, 200, {
+          engine: processor.intelligence.snapshot(),
+          generatedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
       if (method === 'GET' && path === '/owner/status') {
         const snapshot = connection.snapshot();
         let queue = null;
@@ -289,7 +435,7 @@ export function createOwnerServer({ connection, processor, client, audience }) {
         const { qr, ...safeSnapshot } = snapshot;
         sendJson(response, 200, {
           connection: { ...safeSnapshot, qrDataUrl: dataUrl },
-          processor: processor.status(),
+          processor: sanitizeProcessorStatus(processor.status()),
           audience: audience?.status?.() || null,
           settings: audience?.settings?.() || null,
           queue,
