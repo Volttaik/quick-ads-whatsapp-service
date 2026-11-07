@@ -456,7 +456,15 @@ export function createOwnerServer({ connection, processor, client, audience }) {
         const body = await parseBody(request);
         try {
           const snapshot = await connection.requestPairingCode(body.phoneNumber);
-          sendJson(response, 200, { ok: true, connection: { status: snapshot.status } });
+          sendJson(response, 200, {
+            ok: true,
+            connection: {
+              status: snapshot.status,
+              pairingCode: snapshot.pairingCode || null,
+              pairingPhone: snapshot.pairingPhone || null,
+              pairingExpiresAt: snapshot.pairingExpiresAt || null,
+            },
+          });
         } catch (error) {
           sendJson(response, 409, { error: errorMessage(error) });
         }
