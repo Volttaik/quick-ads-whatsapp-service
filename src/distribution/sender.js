@@ -31,24 +31,25 @@ export function normalizeMime(value) {
   return mime;
 }
 
-function socialLinks(ad) {
-  const links = [];
-  // The campaign-specific redirect counts a genuine click and then forwards
-  // the visitor to the advertiser's website (or WhatsApp contact).
-  if (ad.trackingUrl) links.push(ad.trackingUrl);
-  else if (ad.websiteUrl) links.push(ad.websiteUrl);
-  for (const value of [ad.instagramUrl, ad.facebookUrl, ad.otherSocialUrl]) {
-    if (value) links.push(value);
-  }
-  return [...new Set(links)].slice(0, 4);
+function websiteValue(ad) {
+  const value = String(ad.websiteUrl || '').trim();
+  if (!value) return '';
+  return /^https?:\/\//i.test(value) ? value : `https://${value}`;
 }
 
-function contactBlock(ad, { labelled = true } = {}) {
+/**
+ * Only the advertiser's own contact details belong in an advertisement. The
+ * Quick Ads advertisement page, campaign redirect and social links are never
+ * included, and the WhatsApp number is never repeated as a wa.me link: the
+ * contact card sent alongside the message already opens the conversation.
+ */
+function contactLines(ad) {
+  const lines = [];
+  const website = websiteValue(ad);
+  if (website) lines.push(`Website - ${website}`);
   const number = digits(ad.whatsappNumber || ad.contactPhone);
-  if (!number) return '';
-  return labelled
-    ? `📞 *Contact:* +${number}\nhttps://wa.me/${number}`
-    : `+${number}\nhttps://wa.me/${number}`;
+  if (number) lines.push(`Phone - +${number}`);
+  return lines.join('\n');
 }
 
 /**
@@ -60,11 +61,8 @@ export function buildGroupCaption(ad) {
   const parts = ['*NEW ON QUICK ADS* ✨', `*${ad.title || 'Advertisement'}*`];
   if (ad.description) parts.push(ad.description);
 
-  const contact = contactBlock(ad);
+  const contact = contactLines(ad);
   if (contact) parts.push(contact);
-
-  const links = socialLinks(ad);
-  if (links.length) parts.push(links.map((link) => `🔗 ${link}`).join('\n'));
 
   return parts.join('\n\n').slice(0, 1024);
 }
@@ -77,11 +75,8 @@ export function buildIndividualCaption(ad) {
   ];
   if (ad.description) parts.push(ad.description);
 
-  const contact = contactBlock(ad);
+  const contact = contactLines(ad);
   if (contact) parts.push(contact);
-
-  const links = socialLinks(ad);
-  if (links.length) parts.push(links.map((link) => `🔗 ${link}`).join('\n'));
 
   // Recipients may not have opted in, so every campaign message carries a
   // simple, working way to stop future private messages.
@@ -94,10 +89,8 @@ export function buildIndividualCaption(ad) {
 export function buildStatusCaption(ad) {
   const parts = ['*NEW ON QUICK ADS* ✨', `*${ad.title || 'Advertisement'}*`];
   if (ad.description) parts.push(ad.description);
-  const contact = contactBlock(ad);
+  const contact = contactLines(ad);
   if (contact) parts.push(contact);
-  const links = socialLinks(ad);
-  if (links.length) parts.push(links.map((link) => `🔗 ${link}`).join('\n'));
   return parts.join('\n\n').slice(0, 1024);
 }
 

@@ -217,6 +217,8 @@ export class DistributionIntelligence {
     settings = {},
     profiles = {},
     failureRate = 0,
+    sliceCap = 0,
+    pacingMs = 0,
   }) {
     const at = this.now();
     const remaining = Math.max(0, Number(targetReach) - Number(reached));
@@ -241,6 +243,9 @@ export class DistributionIntelligence {
         ? Number.POSITIVE_INFINITY
         : Math.max(0, Number(globalRemaining));
     const candidateLimit = Math.max(0, Number(eligibleCandidates.length) || 0);
+    // The processor divides the day's remaining allowance by the slots left
+    // before midnight, so a batch never empties the day in one burst.
+    const sliceLimit = Number(sliceCap) > 0 ? Number(sliceCap) : Number.POSITIVE_INFINITY;
     const batchSize = Math.max(
       0,
       Math.min(
@@ -248,6 +253,7 @@ export class DistributionIntelligence {
         dailyCap,
         globalCap,
         packageMax,
+        sliceLimit,
         Number.isFinite(adaptiveTarget) ? adaptiveTarget : candidateLimit,
       ),
     );
@@ -295,6 +301,7 @@ export class DistributionIntelligence {
     };
     const excludedTotal = Object.values(excludedCounts).reduce((total, value) => total + value, 0);
     const matchedInterests = selected.filter((item) => item.match).length;
+    const nextIntervalMs = Number(pacingMs) > 0 ? Number(pacingMs) : this.batchIntervalMs;
     const nextAt =
       dailyCap !== Number.POSITIVE_INFINITY && dailyCap <= 0
         ? nextUtcMidnight(new Date(at)).toISOString()
@@ -302,7 +309,7 @@ export class DistributionIntelligence {
           ? new Date(at + Math.max(this.batchIntervalMs, 5 * 60 * 1000)).toISOString()
           : dailyCap !== Number.POSITIVE_INFINITY && dailyCap - batchSize <= 0
             ? nextUtcMidnight(new Date(at)).toISOString()
-            : new Date(at + this.batchIntervalMs).toISOString();
+            : new Date(at + nextIntervalMs).toISOString();
 
     const reasons = [
       `Evaluated ${candidateCount} candidate record${candidateCount === 1 ? '' : 's'} for ${this.currentCampaign?.title || 'this campaign'}.`,
@@ -341,7 +348,7 @@ export class DistributionIntelligence {
     }
     reasons.push(
       dailyQuota > 0
-        ? `Daily capacity: ${dailyQuota} for this campaign; next check ${formatBatchAt(nextAt)}.`
+        ? `Daily allowance: ${dailyQuota} for this campaign, spread across the day; next check ${formatBatchAt(nextAt)}.`
         : `Next check ${formatBatchAt(nextAt)}.`,
     );
 
@@ -374,6 +381,7 @@ export class DistributionIntelligence {
       adaptiveTarget,
       packageMax,
       pacing,
+      dailySlice: Number.isFinite(sliceLimit) ? sliceLimit : null,
       failureRate: failureRateValue,
       healthFactor,
       nextBatchAt: nextAt,

@@ -60,6 +60,12 @@ export const config = {
   // Larger campaigns are spread over batches; a deferred batch resumes after
   // this pause rather than blasting the whole audience in one run.
   batchIntervalMs: Math.max(15_000, positiveInt('BATCH_INTERVAL_MS', 60_000)),
+  // A campaign's daily allowance is divided across the day. Two hours between
+  // slots means ten messages arrive spread out, never as a single burst.
+  dailyBatchIntervalMinutes: Math.min(
+    1_440,
+    Math.max(15, positiveInt('DAILY_BATCH_INTERVAL_MINUTES', 120)),
+  ),
   // Public website used in friendly invitations and fallback messages.
   websiteUrl: (process.env.QUICK_ADS_WEBSITE_URL?.trim() || mainAppUrl).replace(/\/$/, ''),
   maxRetries: Math.min(positiveInt('SUBMISSION_MAX_RETRIES', 3), 6),

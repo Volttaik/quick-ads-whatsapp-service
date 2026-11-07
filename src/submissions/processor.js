@@ -19,6 +19,24 @@ function secondsUntilUtcMidnight() {
   return Math.max(60, Math.ceil((next.getTime() - now.getTime()) / 1000));
 }
 
+/**
+ * How many recipients may be messaged in one controlled batch so that the
+ * day's allowance is spread out instead of sent in a single burst. The
+ * remaining allowance is divided by the number of batch slots left before UTC
+ * midnight, which keeps a steady cadence through the day.
+ */
+function dailySliceSize(remaining) {
+  const left = Number(remaining);
+  if (!Number.isFinite(left) || left <= 0) return 0;
+  const now = new Date();
+  const next = new Date(now);
+  next.setUTCHours(24, 0, 0, 0);
+  const minutesLeft = Math.max(1, (next.getTime() - now.getTime()) / 60_000);
+  const interval = Math.max(15, Number(config.dailyBatchIntervalMinutes) || 120);
+  const slots = Math.max(1, Math.ceil(minutesLeft / interval));
+  return Math.max(1, Math.ceil(left / slots));
+}
+
 function digits(value) {
   return String(value || '').replace(/\D/g, '');
 }
@@ -46,6 +64,7 @@ export class SubmissionProcessor {
     this.busy = false;
     this.stopping = false;
     this.leaseLost = false;
+    this.paused = false;
     this.current = null;
     this.lastError = '';
     this.lastResult = null;
@@ -284,6 +303,31 @@ export class SubmissionProcessor {
       ? Math.max(0, Number(campaign.dailyRemaining) || 0)
       : null;
 
+    // The advertiser may have paused after this batch was claimed. Do not
+    // send anything; leave the submission pending for a later resume.
+    if (submission.paused) {
+      await this.client
+        .reportResult(submission.submissionId, {
+          workerId: this.workerId,
+          outcome: 'deferred',
+          deferSeconds: 900,
+          error: '',
+          summary: {
+            target: Number(campaign?.targetReach) || targetReach,
+            uniqueReached: Number(campaign?.uniqueReached) || 0,
+            shortfall: Number(campaign?.remainingTarget) || 0,
+          },
+        })
+        .catch((error) => this.recordError(`Could not defer the paused campaign: ${errorMessage(error)}`));
+      this.intelligence.setPhase('paused', 'The advertiser paused this advertisement; nothing was sent.');
+      return;
+    }
+
+    // Spread the day's allowance over the remaining hours instead of emptying
+    // it in one batch. At ten messages a day this is roughly one every two
+    // hours; larger campaigns keep their faster daily pacing.
+    const sliceCap = dailyRemaining === null ? 0 : dailySliceSize(dailyRemaining);
+
     // Build the full candidate set first, then apply the persisted frequency
     // gate and take only one batch. This is what lets a Mega campaign run in
     // controlled waves instead of messaging everyone at once.
@@ -349,6 +393,8 @@ export class SubmissionProcessor {
       settings: gate.settings,
       profiles,
       failureRate,
+      sliceCap,
+      pacingMs: config.dailyBatchIntervalMinutes * 60_000,
     });
     const batchSize = plan.batchSize;
     const byAddress = new Map(eligibleCandidates.map((candidate) => [candidate.address, candidate]));
@@ -379,10 +425,18 @@ export class SubmissionProcessor {
       total: destinations.length,
     };
     this.leaseLost = false;
+    this.paused = Boolean(submission.paused);
 
     const heartbeat = setInterval(() => {
       this.client
         .heartbeat(submission.submissionId, this.workerId)
+        .then((result) => {
+          if (result?.paused) {
+            this.paused = true;
+            this.recordError('The advertiser paused this advertisement; finishing the current message only.');
+            logger.info({ submissionId: submission.submissionId }, 'submission paused by advertiser');
+          }
+        })
         .catch((error) => {
           if (Number(error?.status || error?.statusCode) === 409) {
             this.leaseLost = true;
@@ -423,7 +477,7 @@ export class SubmissionProcessor {
       }
 
       for (const destination of destinations) {
-        if (this.leaseLost) break;
+        if (this.leaseLost || this.paused) break;
 
         // A STOP received after this batch was prepared still wins.
         if (
@@ -460,7 +514,7 @@ export class SubmissionProcessor {
           results.push({ ...this.resultFor(destination), status: 'failed', error: fatal });
           break;
         }
-        if (!(await this.limiter.wait(() => this.leaseLost || this.stopping))) break;
+        if (!(await this.limiter.wait(() => this.leaseLost || this.paused || this.stopping))) break;
 
         const result = await this.deliver(submission, destination, media);
         if (result.status === 'sent') {
@@ -540,6 +594,8 @@ export class SubmissionProcessor {
         ? results.find((item) => item.error && !item.alreadySent)?.error ||
           'No destination accepted the advertisement.'
         : '');
+    // Wait for the next daily slot rather than immediately re-claiming, so a
+    // campaign's allowance cannot be delivered as a burst.
     const deferSeconds =
       dailyRemaining !== null && dailyRemaining <= 0
         ? secondsUntilUtcMidnight()
@@ -549,7 +605,10 @@ export class SubmissionProcessor {
             ? 900
             : frequencyPaused && sent === 0
               ? 3600
-              : Math.max(15, Math.round(config.batchIntervalMs / 1000));
+              : Math.max(
+                  60,
+                  Math.round((config.dailyBatchIntervalMinutes * 60_000) / 1000),
+                );
 
     const summary = {
       total: Math.max(results.length, destinations.length),
@@ -686,24 +745,13 @@ export class SubmissionProcessor {
   }
 
   async deliver(submission, destination, media) {
-    // Campaign-level link, with the stable recipient ID appended for genuine
-    // per-recipient click attribution. The redirect validates that this
-    // recipient actually received the campaign before counting the click.
-    let trackingUrl = submission.trackingUrl || '';
-    if (trackingUrl && destination.type === 'recipient' && destination.recipient?.recipientId) {
-      trackingUrl += `${trackingUrl.includes('?') ? '&' : '?'}rid=${encodeURIComponent(destination.recipient.recipientId)}`;
-    }
     const ad = {
       title: submission.title,
       description: submission.message,
       contactPhone: submission.contactPhone,
       whatsappNumber: submission.contactPhone,
       websiteUrl: submission.websiteUrl,
-      instagramUrl: submission.instagramUrl,
-      facebookUrl: submission.facebookUrl,
-      otherSocialUrl: submission.otherSocialUrl,
-      // Campaign-specific signed redirect, so clicks are counted honestly.
-      trackingUrl,
+      // The message carries only the advertiser's own contact information.
       // Every private campaign message tells the recipient how to stop, since
       // group participants can now be messaged without a prior opt-in.
       unsubscribeFooter: destination.type === 'recipient',
@@ -840,7 +888,7 @@ export class SubmissionProcessor {
 
   async waitForConnection() {
     const started = Date.now();
-    while (!this.leaseLost && !this.stopping && Date.now() - started < config.mediaWaitMs) {
+    while (!this.leaseLost && !this.paused && !this.stopping && Date.now() - started < config.mediaWaitMs) {
       if (this.connection.isConnected()) return true;
       await sleep(1000);
     }
