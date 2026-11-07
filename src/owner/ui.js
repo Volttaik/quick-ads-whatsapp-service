@@ -136,7 +136,7 @@ function pill(el, value) { el.textContent = value || 'unknown'; el.className = '
 function showError(id, message) { const el = $(id); el.textContent = message || ''; el.style.display = message ? 'block' : 'none'; }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, { ...options, headers: { 'content-type': 'application/json', ...(options.headers || {}) } });
+  const response = await fetch(path, { ...options, headers: { 'content-type': 'application/json', 'x-owner-console': '1', ...(options.headers || {}) } });
   if (response.status === 401) { location.href = '/'; throw new Error('Signed out'); }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Request failed.');
@@ -290,7 +290,7 @@ $('reset').onclick = () => {
 };
 $('pair').onclick = () => api('/owner/pairing', { method: 'POST', body: JSON.stringify({ phoneNumber: $('phone-input').value }) })
   .then(refresh).catch((e) => alert(e.message));
-$('logout').onclick = () => fetch('/owner/logout', { method: 'POST' }).then(() => { location.href = '/'; });
+$('logout').onclick = () => fetch('/owner/logout', { method: 'POST', headers: { 'x-owner-console': '1' } }).then(() => { location.href = '/'; });
 
 refresh();
 loadGroups();

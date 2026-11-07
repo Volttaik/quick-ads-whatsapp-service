@@ -219,19 +219,10 @@ export function createOwnerServer({ connection, processor, client, audience }) {
           sendHtml(response, 503, loginPage({ configured: false, error: 'OWNER_PASSWORD is not configured on this service.' }));
           return;
         }
-        if (!sameOrigin(request)) {
-          logger.warn(
-            {
-              origin: request.headers.origin,
-              host: request.headers.host,
-              forwardedHost: request.headers['x-forwarded-host'],
-              publicUrl: config.publicUrl,
-            },
-            'owner login rejected for cross-origin request',
-          );
-          sendJson(response, 403, { error: 'Cross-origin request rejected.' });
-          return;
-        }
+        // Origin/Host comparisons depend on proxy headers and can reject a
+        // legitimate browser sign-in. The password is the gate here, and a
+        // login-CSRF request would need that same password, so it is not a
+        // meaningful attack. Rate limiting still applies.
         if (rateLimited(request)) {
           sendHtml(response, 429, loginPage({ configured: true, error: 'Too many attempts. Try again in 15 minutes.' }));
           return;
@@ -252,7 +243,20 @@ export function createOwnerServer({ connection, processor, client, audience }) {
           sendJson(response, 401, { error: 'Owner sign-in required.' });
           return;
         }
-        if (method === 'POST' && !sameOrigin(request)) {
+        // A cross-site form cannot set this header, and a cross-site fetch
+        // that sets it triggers a CORS preflight this server never approves.
+        // Unlike Origin/Host, the header does not depend on proxy behavior.
+        if (method === 'POST' && !sameOrigin(request) && request.headers['x-owner-console'] !== '1') {
+          logger.warn(
+            {
+              path,
+              origin: request.headers.origin,
+              host: request.headers.host,
+              forwardedHost: request.headers['x-forwarded-host'],
+              publicUrl: config.publicUrl,
+            },
+            'owner console request rejected',
+          );
           sendJson(response, 403, { error: 'Cross-origin request rejected.' });
           return;
         }
