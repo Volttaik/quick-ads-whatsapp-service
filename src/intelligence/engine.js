@@ -279,6 +279,7 @@ export class DistributionIntelligence {
       ineligible: Number(excluded.ineligible) || 0,
       daily: Number(excluded.daily) || 0,
       weekly: Number(excluded.weekly) || 0,
+      spacing: Number(excluded.spacing) || 0,
       alreadyReceived: Number(excluded.alreadyReceived) || 0,
     };
     const excludedTotal = Object.values(excludedCounts).reduce((total, value) => total + value, 0);
@@ -294,11 +295,12 @@ export class DistributionIntelligence {
 
     const reasons = [
       `Evaluated ${candidateCount} candidate record${candidateCount === 1 ? '' : 's'} for ${this.currentCampaign?.title || 'this campaign'}.`,
-      `${candidateLimit} passed consent, approval, duplicate and frequency checks.`,
+      `${candidateLimit} passed STOP, duplicate, spacing and frequency checks.`,
     ];
     if (excludedTotal > 0) {
       const parts = [];
       if (excludedCounts.alreadyReceived) parts.push(`${excludedCounts.alreadyReceived} already received this ad`);
+      if (excludedCounts.spacing) parts.push(`${excludedCounts.spacing} inside the 48-hour spacing window`);
       if (excludedCounts.daily) parts.push(`${excludedCounts.daily} at the daily cap`);
       if (excludedCounts.weekly) parts.push(`${excludedCounts.weekly} at the 7-day cap`);
       if (excludedCounts.ineligible) parts.push(`${excludedCounts.ineligible} not eligible`);

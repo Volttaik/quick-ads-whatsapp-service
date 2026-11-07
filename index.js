@@ -35,17 +35,34 @@ async function main() {
   // Groups are discovered from the account's existing memberships. New groups
   // are stored unauthorized; only the owner can allow promotional posts, and
   // explicit DISTRIBUTION_GROUPS entries are treated as owner authorization.
+  //
+  // Participant metadata is sent only for groups whose fingerprint changed,
+  // keeping routine reconciliation incremental. A full snapshot runs on the
+  // first sync, on reconnect and periodically so missed events self-heal.
   let syncingGroups = false;
-  const syncGroups = async () => {
+  const directory = { fingerprints: new Map(), syncs: 0 };
+  const syncGroups = async ({ force = false } = {}) => {
     if (syncingGroups || !connection.isConnected()) return;
     syncingGroups = true;
     try {
       const groups = await connection.listParticipatingGroups();
+      const currentIds = new Set(groups.map((group) => group.whatsappGroupId));
+      const fullSync = force || directory.syncs === 0 || directory.syncs % 6 === 0;
       const configured = new Set(
         config.distribution.groups.map((value) => (value.includes('@') ? value : `${value}@g.us`)),
       );
-      await audience.syncGroups(
-        groups.map((group) => ({
+      const changed = groups.filter(
+        (group) => fullSync || directory.fingerprints.get(group.whatsappGroupId) !== group.fingerprint,
+      );
+      const removedGroupIds = [...directory.fingerprints.keys()].filter(
+        (groupId) => !currentIds.has(groupId),
+      );
+      if (changed.length === 0 && removedGroupIds.length === 0 && !fullSync) {
+        directory.syncs += 1;
+        return;
+      }
+      const result = await audience.syncGroups({
+        groups: changed.map((group) => ({
           ...group,
           authorized: configured.has(group.whatsappGroupId),
           // Explicit owner configuration overrides group permissions. For all
@@ -55,18 +72,37 @@ async function main() {
             ? true
             : group.allowsPromotions === true,
         })),
+        fullSync,
+        removedGroupIds,
+      });
+      for (const group of groups) directory.fingerprints.set(group.whatsappGroupId, group.fingerprint);
+      for (const groupId of removedGroupIds) directory.fingerprints.delete(groupId);
+      directory.syncs += 1;
+      logger.info(
+        {
+          groups: groups.length,
+          changed: changed.length,
+          removed: removedGroupIds.length,
+          fullSync,
+          participants: result?.participantSync?.participants ?? 0,
+          memberships: result?.participantSync?.memberships ?? 0,
+          authorized: configured.size,
+        },
+        'group directory synced',
       );
-      logger.info({ groups: groups.length, authorized: configured.size }, 'group directory synced');
     } catch (error) {
       logger.warn({ error: error?.message || String(error) }, 'group directory sync failed');
     } finally {
       syncingGroups = false;
     }
   };
-  // A group addition/removal triggers an immediate sync so Auto Approve can
-  // act when the account is invited, without waiting for the periodic timer.
+  // A fresh link or a reconnect always reconciles everything; the in-memory
+  // fingerprints are empty after a restart, so the first snapshot is full.
+  connection.onConnected(() => void syncGroups({ force: true }));
+  // Joins, leaves, metadata changes and participant changes each trigger an
+  // immediate incremental sync, without waiting for the periodic timer.
   connection.onGroupsChanged(() => void syncGroups());
-  void syncGroups();
+  void syncGroups({ force: true });
   const groupTimer = setInterval(() => void syncGroups(), config.groupSyncIntervalMs);
   groupTimer.unref?.();
 

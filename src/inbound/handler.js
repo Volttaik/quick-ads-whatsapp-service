@@ -272,13 +272,15 @@ export class InboundHandler {
       return;
     }
 
-    await this.audience.syncGroups([
-      {
-        ...info.group,
-        authorized: authorize,
-        allowsPromotions: authorize ? info.group.allowsPromotions : false,
-      },
-    ]);
+    await this.audience.syncGroups({
+      groups: [
+        {
+          ...info.group,
+          authorized: authorize,
+          allowsPromotions: authorize ? info.group.allowsPromotions : false,
+        },
+      ],
+    });
     await this.reply(
       groupJid,
       authorize

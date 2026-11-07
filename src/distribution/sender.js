@@ -21,10 +21,9 @@ const IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp
 
 /** The first-contact introduction. Deliberately separate from any advert. */
 export const INTRO_MESSAGE =
-  "Hi! 👋 I'm Quick Ads, your advertising and discovery service.\n\n" +
-  'Nice to meet you! Save our contact so you can easily find us and discover exciting products, services, offers and businesses.\n\n' +
-  "We'll occasionally share interesting advertisements and opportunities with you.\n\n" +
-  'Welcome to Quick Ads! ✨';
+  "Hi there! I'm Quick Ads Service!\n\n" +
+  'We help you discover interesting products, services, businesses and exciting offers.\n\n' +
+  "We've got something interesting to share with you today!";
 
 export function normalizeMime(value) {
   const mime = String(value || '').split(';')[0].trim().toLowerCase();
@@ -53,8 +52,9 @@ function contactBlock(ad, { labelled = true } = {}) {
 }
 
 /**
- * Group advertisements. A group receives the advert directly: there is no
- * Quick Ads introduction, no opt-in invitation and no unsubscribe footer.
+ * Group advertisements. A group receives the advert directly: no Quick Ads
+ * introduction and no private-message footer. Group members who later receive
+ * a private advertisement can reply STOP, which every private message states.
  */
 export function buildGroupCaption(ad) {
   const parts = ['*NEW ON QUICK ADS* ✨', `*${ad.title || 'Advertisement'}*`];
@@ -82,6 +82,10 @@ export function buildIndividualCaption(ad) {
 
   const links = socialLinks(ad);
   if (links.length) parts.push(links.map((link) => `🔗 ${link}`).join('\n'));
+
+  // Recipients may not have opted in, so every campaign message carries a
+  // simple, working way to stop future private messages.
+  if (ad.unsubscribeFooter) parts.push('Reply STOP to stop receiving these messages.');
 
   return parts.join('\n\n').slice(0, 1024);
 }

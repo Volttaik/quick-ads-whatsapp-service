@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import makeWASocket, {
   Browsers,
@@ -29,6 +30,7 @@ export class ConnectionManager {
     this.deliveryListeners = new Set();
     this.messageListeners = new Set();
     this.groupListeners = new Set();
+    this.connectedListeners = new Set();
   }
 
   onDelivered(listener) {
@@ -46,6 +48,22 @@ export class ConnectionManager {
   onMessage(listener) {
     this.messageListeners.add(listener);
     return () => this.messageListeners.delete(listener);
+  }
+
+  /** Fires when a session becomes usable, including after a reconnect. */
+  onConnected(listener) {
+    this.connectedListeners.add(listener);
+    return () => this.connectedListeners.delete(listener);
+  }
+
+  emitConnected() {
+    for (const listener of this.connectedListeners) {
+      try {
+        listener();
+      } catch (error) {
+        logger.error({ error: errorMessage(error) }, 'connection listener failed');
+      }
+    }
   }
 
   /** Fires when the account is added to or removed from a group. */
@@ -271,6 +289,11 @@ export class ConnectionManager {
       this.lastConnectedAt = new Date().toISOString();
       this.phoneNumber = jidDigits(this.socket?.user?.id);
       logger.info({ phoneNumber: this.phoneNumber }, 'WhatsApp connected');
+      // Join/metadata events can fire before the connection is ready. A full
+      // directory and participant reconciliation on open closes that gap and
+      // recovers anything missed while Railway was restarting.
+      this.emitConnected();
+      this.emitGroupsChanged();
       if (this.reconnectTimer) {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
@@ -369,7 +392,11 @@ export class ConnectionManager {
     };
   }
 
-  /** Groups the Quick Ads account already belongs to (never auto-joins). */
+  /**
+   * Groups the Quick Ads account already belongs to (never auto-joins).
+   * Participant metadata is returned exactly as WhatsApp exposes it: a phone
+   * JID, an LID, or both. No phone number is derived from an LID.
+   */
   async listParticipatingGroups() {
     if (!this.socket || !this.isConnected()) return [];
     const groups = await this.socket.groupFetchAllParticipating();
@@ -381,6 +408,33 @@ export class ConnectionManager {
       // "announce" groups are admin-only. The bot can post there only when it
       // is an admin; otherwise the owner must not auto-authorize the group.
       const allowsPromotions = !group.announce || isAdmin;
+      const directory = participants
+        // The service account itself is never a recipient in its directory.
+        .filter((participant) => participant !== me)
+        .map((participant) => ({
+          id: String(participant.id || ''),
+          lid:
+            String(participant.lid || '') ||
+            (String(participant.id || '').endsWith('@lid') ? String(participant.id) : ''),
+          phoneNumber: String(participant.phoneNumber || ''),
+          name: String(participant.name || participant.notify || participant.username || '').slice(0, 120),
+          admin: String(participant.admin || ''),
+        }))
+        .filter((participant) => participant.id || participant.lid || participant.phoneNumber);
+      // A cheap fingerprint lets the service skip unchanged groups while still
+      // noticing a join/leave or an admin change.
+      const fingerprint = createHash('sha256')
+        .update(
+          JSON.stringify({
+            subject: group.subject || '',
+            announce: Boolean(group.announce),
+            participants: directory
+              .map((item) => `${item.id}|${item.lid}|${item.phoneNumber}|${item.admin}`)
+              .sort(),
+          }),
+        )
+        .digest('hex')
+        .slice(0, 40);
       return {
         whatsappGroupId: group.id,
         name: group.subject || '',
@@ -388,6 +442,8 @@ export class ConnectionManager {
         announce: Boolean(group.announce),
         botIsAdmin: Boolean(isAdmin),
         allowsPromotions,
+        participants: directory,
+        fingerprint,
       };
     });
   }

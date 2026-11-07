@@ -11,6 +11,9 @@ const state = {
   settings: null,
   audience: null,
   groups: null,
+  participants: null,
+  participantQuery: { q: '', view: 'all', group: '', page: 1, pageSize: 10 },
+  participantSearchTimer: null,
   loading: false,
   visualsPaused: false,
   globeMode: 'network',
@@ -276,8 +279,8 @@ function renderMetrics(data) {
   const grid = $('metric-grid');
   grid.replaceChildren(
     metric(counts.totalRecipients, 'Registered recipients', 'From Turso audience records'),
-    metric(counts.subscribed, 'Opted in', 'Advertising consent only'),
-    metric(counts.eligible, 'Eligible now', 'Passes consent, approval and frequency gates'),
+    metric(counts.subscribed, 'Opted in', 'Explicit START subscribers'),
+    metric(counts.eligible, 'Messageable now', 'Passes STOP and frequency gates'),
     metric(counts.approved, 'Approved', `${formatNumber(counts.approvalPending)} pending review`),
     metric(groups.active, 'Active groups', `${formatNumber(groups.authorized)} authorised for ads`),
     metric(deliveries.individualSent, 'Individual sends', `${formatNumber(deliveries.individualToday)} today`),
@@ -446,7 +449,7 @@ function renderLifecycle(engine, intel) {
   const stages = [
     { label: 'Campaign identified', detail: engine.campaign ? `${engine.campaign.packageName} · ${engine.campaign.title}` : 'No campaign in cycle', state: engine.campaign ? 'done' : 'pending' },
     { label: 'Recipient pool evaluated', detail: decision ? `${formatNumber(decision.evaluated)} records evaluated` : 'Waiting for the next paid campaign', state: decision ? 'done' : evaluating ? 'active' : 'pending' },
-    { label: 'Frequency and consent gate', detail: decision ? `${formatNumber(decision.eligible)} passed · ${formatNumber(decision.excluded)} excluded` : 'Server-side safeguards', state: decision ? 'done' : evaluating ? 'active' : 'pending' },
+    { label: 'Frequency and opt-out gate', detail: decision ? `${formatNumber(decision.eligible)} passed · ${formatNumber(decision.excluded)} excluded` : 'Server-side safeguards', state: decision ? 'done' : evaluating ? 'active' : 'pending' },
     { label: 'Batch selected', detail: decision ? `${formatNumber(selected)} selected for this cycle` : 'No selection yet', state: decision ? 'done' : 'pending' },
     { label: 'Messages queued', detail: last ? `${formatNumber(last.sent + last.failed + last.skipped)} records in last batch` : distributing ? 'Submitting controlled batch' : 'No batch queued', state: last || distributing ? 'done' : 'pending' },
     { label: 'Submitted to WhatsApp', detail: last ? `${formatNumber(last.sent)} sent · ${formatNumber(last.failed)} failed` : distributing ? 'In progress' : 'Awaiting dispatch', state: last?.sent ? 'done' : distributing ? 'active' : 'pending' },
@@ -507,7 +510,7 @@ function renderNetworkHealth(data) {
     container.append(item);
   };
   row('WhatsApp link', connection.status || 'unknown', connection.status === 'connected' ? 'good' : 'warn');
-  row('Consent gate', `${formatNumber(counts.eligible)} eligible now`, counts.eligible ? 'good' : 'warn');
+  row('Messageable', `${formatNumber(counts.eligible)} recipients without STOP`, counts.eligible ? 'good' : 'warn');
   row('Approval queue', `${formatNumber(counts.approvalPending)} pending`, number(counts.approvalPending) ? 'warn' : 'good');
   row('Queue pending', `${formatNumber(number(queue.pending) + number(queue.processing))} submissions`, number(queue.pending) ? 'warn' : 'good');
   row('Delivery rate', sent ? `${deliveryRate}%` : 'No sends yet', sent ? 'good' : '');
@@ -671,6 +674,188 @@ function renderGroups(data) {
   }
   table.append(body);
   container.replaceChildren(table);
+}
+
+function detailItem(label, value) {
+  const item = el('div', 'detail-item');
+  item.append(el('span', '', label));
+  item.append(el('b', '', value === undefined || value === null || value === '' ? '—' : String(value)));
+  return item;
+}
+
+async function loadParticipants() {
+  const container = $('participant-rows');
+  if (!container) return;
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(state.participantQuery)) {
+    if (value !== '' && value !== null && value !== undefined) params.set(key, String(value));
+  }
+  try {
+    const data = await api(`/owner/participants?${params.toString()}`);
+    state.participants = data;
+    renderParticipants(data);
+  } catch (error) {
+    container.replaceChildren(el('p', 'empty-state', error.message));
+  }
+}
+
+function renderParticipants(data) {
+  const people = data.participants || [];
+  const counts = data.counts || {};
+  const pagination = data.pagination || { page: 1, pages: 1, total: people.length };
+  $('participant-count').textContent = `${formatNumber(counts.total ?? pagination.total)} participants`;
+  $('participant-summary').textContent =
+    `${formatNumber(counts.multiGroup)} in multiple groups · ${formatNumber(counts.newLast7Days)} new this week · ` +
+    `${formatNumber(counts.eligible)} messageable for private ads · ${formatNumber(counts.unsubscribed)} unsubscribed`;
+
+  const select = $('participant-group');
+  const directory = data.directory || [];
+  const signature = directory.map((group) => `${group.whatsappGroupId}:${group.participantCount}`).join('|');
+  if (select.dataset.signature !== signature) {
+    const current = select.value;
+    select.replaceChildren();
+    const all = el('option', '', 'All groups');
+    all.value = '';
+    select.append(all);
+    for (const group of directory) {
+      const option = el('option', '', `${group.name || 'Group'} (${formatNumber(group.participantCount)})`);
+      option.value = group.whatsappGroupId;
+      select.append(option);
+    }
+    select.value = current;
+    select.dataset.signature = signature;
+  }
+
+  const container = $('participant-rows');
+  if (!people.length) {
+    container.replaceChildren(
+      el('p', 'empty-state', 'No participants match this view. Participants appear after the next group sync.'),
+    );
+  } else {
+    const table = el('table');
+    const head = el('thead');
+    const headRow = el('tr');
+    for (const label of ['Participant', 'Groups', 'Private ads', 'Last seen', 'Intro', 'Ads']) {
+      headRow.append(el('th', '', label));
+    }
+    head.append(headRow);
+    table.append(head);
+    const body = el('tbody');
+    for (const participant of people) {
+      const row = el('tr');
+      const person = el('td');
+      const open = el('button', 'ghost small', participant.displayName || 'WhatsApp participant');
+      open.dataset.participantId = participant.id;
+      person.append(open);
+      person.append(
+        el('div', 'sub', participant.phoneAvailable ? participant.phone : 'LID only · no phone exposed'),
+      );
+      row.append(person);
+
+      const groups = el('td');
+      groups.append(el('div', '', formatNumber(participant.groupCount)));
+      groups.append(
+        el('div', 'sub', (participant.groups || []).slice(0, 2).map((group) => group.name).join(', ') || '—'),
+      );
+      row.append(groups);
+
+      const consent = el('td');
+      const consentLabel =
+        participant.consentStatus === 'subscribed'
+          ? 'opted in'
+          : participant.consentStatus === 'unsubscribed'
+            ? 'STOP'
+            : 'messageable';
+      consent.append(
+        el('span', `status-chip ${participant.consentStatus === 'subscribed' ? 'approved' : participant.consentStatus === 'unsubscribed' ? 'rejected' : 'pending'}`, consentLabel),
+      );
+      row.append(consent);
+
+      row.append(el('td', '', relative(participant.lastSeenAt)));
+      const intro = el('td');
+      intro.append(el('span', `status-chip ${participant.intro?.status || 'pending'}`, participant.intro?.sent ? participant.intro.status : 'not sent'));
+      row.append(intro);
+      row.append(el('td', '', formatNumber(participant.advertisementsReceived)));
+      body.append(row);
+    }
+    table.append(body);
+    container.replaceChildren(table);
+  }
+
+  $('participant-page').textContent = `Page ${formatNumber(pagination.page)} of ${formatNumber(pagination.pages)}`;
+  $('participant-prev').disabled = pagination.page <= 1;
+  $('participant-next').disabled = pagination.page >= pagination.pages;
+}
+
+async function showParticipant(id) {
+  const panel = $('participant-detail');
+  try {
+    const data = await api(`/owner/participants?id=${encodeURIComponent(id)}`);
+    const person = data.participant || {};
+    panel.replaceChildren();
+    const head = el('div', 'section-head');
+    const copy = el('div');
+    copy.append(el('p', 'eyebrow', 'Participant detail'));
+    copy.append(el('h3', '', person.displayName || 'WhatsApp participant'));
+    head.append(copy);
+    const close = el('button', 'ghost small', 'Close');
+    close.dataset.closeParticipant = 'true';
+    head.append(close);
+    panel.append(head);
+
+    const grid = el('div', 'detail-grid');
+    grid.append(detailItem('Phone', person.phoneAvailable ? person.phone : 'LID only'));
+    grid.append(detailItem('Record status', person.status));
+    grid.append(
+      detailItem(
+        'Private ads',
+        person.consentStatus === 'unsubscribed' ? 'stopped' : 'messageable',
+      ),
+    );
+    grid.append(detailItem('Groups', formatNumber(person.groupCount)));
+    grid.append(detailItem('First seen', formatDate(person.firstSeenAt)));
+    grid.append(detailItem('Last seen', relative(person.lastSeenAt)));
+    grid.append(
+      detailItem(
+        'Introduction',
+        `${person.intro?.status || 'pending'}${person.intro?.sentAt ? ` · ${relative(person.intro.sentAt)}` : ''}`,
+      ),
+    );
+    grid.append(detailItem('Advertisements', formatNumber(person.advertisementsReceived)));
+    panel.append(grid);
+
+    if ((data.groups || []).length) {
+      const groups = el('div', 'detail-grid');
+      for (const group of data.groups) {
+        groups.append(
+          detailItem(
+            group.name,
+            group.status === 'active'
+              ? `Member${group.isAdmin ? ' · admin' : ''}`
+              : `Left ${relative(group.leftAt)}`,
+          ),
+        );
+      }
+      panel.append(groups);
+    }
+
+    if ((data.deliveries || []).length) {
+      const deliveries = el('div', 'detail-grid');
+      for (const delivery of data.deliveries.slice(0, 6)) {
+        deliveries.append(
+          detailItem(
+            formatDate(delivery.sentAt),
+            `${delivery.status}${delivery.readAt ? ' · read' : delivery.deliveredAt ? ' · delivered' : ''}`,
+          ),
+        );
+      }
+      panel.append(deliveries);
+    }
+    panel.hidden = false;
+  } catch (error) {
+    panel.hidden = true;
+    showToast(error.message, 'error');
+  }
 }
 
 function formSettings() {
@@ -1221,11 +1406,51 @@ $('group-rows').addEventListener('click', (event) => {
   toggleGroup(button.dataset.groupId, button.dataset.authorized === 'true', button.dataset.promotions === 'true');
 });
 
+$('participant-search').addEventListener('input', () => {
+  window.clearTimeout(state.participantSearchTimer);
+  state.participantSearchTimer = window.setTimeout(() => {
+    state.participantQuery.q = $('participant-search').value.trim();
+    state.participantQuery.page = 1;
+    void loadParticipants();
+  }, 300);
+});
+
+$('participant-view').addEventListener('change', () => {
+  state.participantQuery.view = $('participant-view').value;
+  state.participantQuery.page = 1;
+  void loadParticipants();
+});
+
+$('participant-group').addEventListener('change', () => {
+  state.participantQuery.group = $('participant-group').value;
+  state.participantQuery.page = 1;
+  void loadParticipants();
+});
+
+$('participant-prev').addEventListener('click', () => {
+  state.participantQuery.page = Math.max(1, state.participantQuery.page - 1);
+  void loadParticipants();
+});
+
+$('participant-next').addEventListener('click', () => {
+  state.participantQuery.page += 1;
+  void loadParticipants();
+});
+
+$('participant-rows').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-participant-id]');
+  if (button) void showParticipant(button.dataset.participantId);
+});
+
+$('participant-detail').addEventListener('click', (event) => {
+  if (event.target.closest('[data-close-participant]')) $('participant-detail').hidden = true;
+});
+
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') refresh();
 });
 
 window.addEventListener('beforeunload', () => globe.dispose());
 
-await Promise.all([refresh(), loadAudience(), loadGroups()]);
+await Promise.all([refresh(), loadAudience(), loadGroups(), loadParticipants()]);
 window.setInterval(refresh, 5000);

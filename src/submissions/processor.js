@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { logger } from '../logger.js';
 import { downloadMedia } from '../media/download.js';
 import { RateLimiter } from '../queue/rate-limiter.js';
+import { IntroLedger } from '../distribution/intro-ledger.js';
 import { MessageSender } from '../distribution/sender.js';
 import { DistributionIntelligence } from '../intelligence/engine.js';
 import { errorMessage, isPermanentWhatsAppError } from '../utils/errors.js';
@@ -56,6 +57,10 @@ export class SubmissionProcessor {
     this.recentDestinations = [];
     // messageId -> delivery context, used to turn receipts into real numbers.
     this.sentMessages = new Map();
+    // Introduction message ids are tracked separately so their acknowledgements
+    // update the persisted introduction status too.
+    this.introMessages = new Set();
+    this.introLedger = new IntroLedger({ dir: config.dataDir });
     this.pendingReceipts = new Map();
     this.receiptTimer = null;
     this.unsubscribeReceipts = null;
@@ -102,6 +107,9 @@ export class SubmissionProcessor {
    * spread across several controlled batches.
    */
   buildDestinations({ targetReach = 0, alreadySent = new Set(), eligible = null, batchSize = 0 } = {}) {
+    // Group participants are messageable without opt-in; STOP is enforced by
+    // the website gate, this registry snapshot and the per-batch re-check.
+    const messageableConsent = new Set(['subscribed', 'group_participant']);
     const ownNumber = digits(this.connection.phoneNumber);
     const recipients = new Map();
     const groups = new Map();
@@ -130,12 +138,12 @@ export class SubmissionProcessor {
     };
 
     for (const member of this.audience?.recipients?.() || []) {
-      if (member.consentStatus && member.consentStatus !== 'subscribed') continue;
+      if (member.consentStatus && !messageableConsent.has(member.consentStatus)) continue;
       addRecipient(member.phone, member.whatsappId, member.id);
     }
     // DISTRIBUTION_RECIPIENTS is an additional allowlist, never a way to
-    // message a number that has not opted in. Any entry not present in the
-    // consented audience is ignored.
+    // bypass STOP or add an unknown number. Any entry not present in the
+    // messageable audience snapshot is ignored.
     for (const phone of config.distribution.recipients) {
       const number = digits(phone);
       if (consented.has(number)) addRecipient(phone, phone);
@@ -198,8 +206,8 @@ export class SubmissionProcessor {
     const destinations = this.buildDestinations();
     if (destinations.length === 0) {
       this.lastError =
-        'No authorized distribution destinations yet. Wait for opted-in recipients or authorize a group in the owner console.';
-      this.intelligence.noteIdle('Monitoring paid campaigns. No eligible recipient pool is available right now.');
+        'No authorized distribution destinations yet. Wait for group participants or authorize a group in the owner console.';
+      this.intelligence.noteIdle('Monitoring paid campaigns. No messageable recipient pool is available right now.');
       // An empty audience must not stop an expired campaign from being claimed
       // and closed. Throttle these claims so polling does not continuously
       // requeue the same campaign while there is nobody to message.
@@ -287,7 +295,7 @@ export class SubmissionProcessor {
     let gate = {
       settings: cachedSettings,
       eligible: candidateRecipients.map((item) => item.address),
-      excluded: { ineligible: 0, daily: 0, weekly: 0, alreadyReceived: 0 },
+      excluded: { ineligible: 0, daily: 0, weekly: 0, spacing: 0, alreadyReceived: 0 },
     };
     if (candidateRecipients.length > 0) {
       try {
@@ -341,7 +349,10 @@ export class SubmissionProcessor {
     const recipientBatch = plan.addresses.map((address) => byAddress.get(address)).filter(Boolean);
     const frequencyPaused =
       candidateRecipients.length > eligibleCandidates.length &&
-      (Number(gate.excluded?.daily) || 0) + (Number(gate.excluded?.weekly) || 0) > 0;
+      (Number(gate.excluded?.daily) || 0) +
+        (Number(gate.excluded?.weekly) || 0) +
+        (Number(gate.excluded?.spacing) || 0) >
+        0;
     const destinations = [...recipientBatch, ...candidateGroups, ...candidateStatus];
     this.intelligence.setPhase(
       'distributing',
@@ -604,19 +615,33 @@ export class SubmissionProcessor {
    * the advert is attempted, so a retry or restart never repeats it.
    */
   async ensureIntroduction(destination) {
-    const already = await this.audience.introAlreadySent(destination.address);
+    const address = destination.address;
+    const already = await this.audience.introAlreadySent(address);
     if (already) return;
+
+    // Reserve the one-time introduction on disk before sending. If Railway
+    // restarts between WhatsApp accepting the message and the website storing
+    // it, the reservation still prevents a duplicate introduction.
+    const reserved = await this.introLedger.reserve(address).catch((error) => {
+      logger.warn({ error: errorMessage(error) }, 'could not persist the introduction reservation');
+      return true;
+    });
+    if (!reserved) return;
 
     const intro = await this.sender.sendIntro(destination.recipient);
     const introId = intro?.key?.id;
     if (!introId) throw new Error('WhatsApp did not return a message id for the introduction.');
 
+    this.trackIntro(introId);
+    await this.introLedger.mark(address, { messageId: introId }).catch((error) => {
+      logger.warn({ error: errorMessage(error) }, 'could not mark the introduction reservation');
+    });
+
     try {
-      await this.audience.markIntroSent(destination.address, introId);
+      await this.audience.markIntroSent(address, introId);
     } catch (error) {
-      // The advert must still go out. The check-before-send on the next
-      // campaign is the authority, so a lost mark can only cause a repeat if
-      // the website was unreachable at this exact moment.
+      // The advert must still go out. The local reservation and the next
+      // check-before-send both prevent a duplicate introduction.
       this.recordError(`Could not record the introduction: ${errorMessage(error)}`);
       logger.error(
         { address: destination.address, error: errorMessage(error) },
@@ -625,6 +650,13 @@ export class SubmissionProcessor {
     }
 
     await sleep(config.introDelayMs);
+  }
+
+  trackIntro(messageId) {
+    this.introMessages.add(messageId);
+    if (this.introMessages.size > MAX_TRACKED_MESSAGES) {
+      this.introMessages.delete(this.introMessages.values().next().value);
+    }
   }
 
   async deliver(submission, destination, media) {
@@ -646,6 +678,9 @@ export class SubmissionProcessor {
       otherSocialUrl: submission.otherSocialUrl,
       // Campaign-specific signed redirect, so clicks are counted honestly.
       trackingUrl,
+      // Every private campaign message tells the recipient how to stop, since
+      // group participants can now be messaged without a prior opt-in.
+      unsubscribeFooter: destination.type === 'recipient',
       mediaType: submission.media?.type || null,
       mimeType: submission.media?.mimeType || null,
       includeContactCard: config.distribution.includeContactCard,
@@ -739,7 +774,10 @@ export class SubmissionProcessor {
    * an unknown message.
    */
   queueReceipt(messageId, status) {
-    if (!messageId || !this.sentMessages.has(messageId)) return;
+    if (!messageId) return;
+    // Introductions are tracked separately from campaign messages, but their
+    // delivery acknowledgements are just as useful.
+    if (!this.sentMessages.has(messageId) && !this.introMessages.has(messageId)) return;
     if (status !== 'delivered' && status !== 'read') return;
     const existing = this.pendingReceipts.get(messageId);
     if (existing === 'read') return;
@@ -754,12 +792,19 @@ export class SubmissionProcessor {
     if (this.pendingReceipts.size === 0) return;
     const receipts = [...this.pendingReceipts.entries()].map(([messageId, status]) => ({ messageId, status }));
     const contexts = new Map(
-      receipts.map((receipt) => [receipt.messageId, this.sentMessages.get(receipt.messageId)]),
+      receipts
+        .filter((receipt) => this.sentMessages.has(receipt.messageId))
+        .map((receipt) => [receipt.messageId, this.sentMessages.get(receipt.messageId)]),
     );
     this.pendingReceipts.clear();
     try {
       await this.client.reportReceipts(receipts);
-      this.intelligence.recordReceipts(receipts, contexts);
+      // Only campaign contexts feed the engine's receipt counters; intro
+      // receipts are persisted by the website instead.
+      this.intelligence.recordReceipts(
+        receipts.filter((receipt) => contexts.has(receipt.messageId)),
+        contexts,
+      );
     } catch (error) {
       // Receipts are an enhancement, not the delivery record. Losing a batch
       // must not affect the advertisement's published status.

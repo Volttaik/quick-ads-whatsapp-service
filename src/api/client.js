@@ -270,13 +270,34 @@ export class MainAppClient {
     });
   }
 
-  syncGroups(groups) {
+  syncGroups(input) {
+    const payload = Array.isArray(input) ? { groups: input } : input || { groups: [] };
     return this.request('/api/internal/whatsapp/groups/sync', {
       method: 'POST',
-      body: { groups },
-      timeoutMs: 20_000,
+      body: {
+        groups: payload.groups || [],
+        fullSync: payload.fullSync === true,
+        removedGroupIds: payload.removedGroupIds || [],
+      },
+      timeoutMs: 30_000,
       retries: 1,
     });
+  }
+
+  /** Internal, messageable group participants (raw phone for routing only). */
+  messageableParticipants(limit = 5000) {
+    return this.request(`/api/internal/whatsapp/participants/messageable?limit=${limit}`, {
+      retries: 1,
+      timeoutMs: 20_000,
+    });
+  }
+
+  /** Owner-facing, masked participant directory. */
+  participants(query = '') {
+    return this.request(
+      `/api/internal/whatsapp/participants${query ? `?${query}` : ''}`,
+      { retries: 1, timeoutMs: 20_000 },
+    );
   }
 
   authorizeGroup(whatsappGroupId, input) {

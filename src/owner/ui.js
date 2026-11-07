@@ -308,6 +308,17 @@ const styles = `
   .login form { margin-top: 20px; display: flex; flex-direction: column; gap: 10px; }
   .login input { width: 100%; border: 1px solid var(--line-strong); border-radius: 9px; padding: 11px 12px; background: rgba(5,9,16,.65); color: var(--text); }
   .login .actions { display: flex; gap: 8px; margin-top: 4px; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 12px 18px 0; }
+  .toolbar input, .toolbar select { border: 1px solid var(--line-strong); border-radius: 9px; padding: 8px 10px; background: rgba(5,9,16,.65); color: var(--text); font-size: 12px; }
+  .toolbar input { min-width: 220px; flex: 1; }
+  .pagination { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; margin-left: auto; }
+  .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; padding: 4px 18px 16px; }
+  .detail-item { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: rgba(148,163,184,.04); }
+  .detail-item span { display: block; color: var(--faint); font-size: 9px; text-transform: uppercase; letter-spacing: .08em; }
+  .detail-item b { display: block; margin-top: 3px; font-size: 12px; font-weight: 550; overflow-wrap: anywhere; }
+  .participant-panel { border-top: 1px solid var(--line); }
+  .participant-panel[hidden] { display: none; }
+  .participant-panel .section-head { padding: 14px 18px 0; margin: 0; }
   @keyframes breathe { 0%, 100% { opacity: .55; transform: scale(.96); } 50% { opacity: 1; transform: scale(1.04); } }
   @keyframes orbit { to { transform: rotate(360deg); } }
   @media (max-width: 1240px) {
@@ -394,6 +405,7 @@ export function dashboardPage({ publicUrl = '' } = {}) {
       <a href="#operations"><span class="nav-dot"></span><span>Operations</span></a>
       <a href="#approvals"><span class="nav-dot"></span><span>Approvals</span></a>
       <a href="#groups"><span class="nav-dot"></span><span>Groups</span></a>
+      <a href="#participants"><span class="nav-dot"></span><span>Participants</span></a>
     </nav>
     <div class="sidebar-foot">
       <div class="connection-mini"><span id="side-status-light" class="status-light"></span><div><b id="side-status-label">Connecting</b><span id="side-phone">WhatsApp status</span></div></div>
@@ -541,6 +553,28 @@ export function dashboardPage({ publicUrl = '' } = {}) {
           <div id="group-rows" class="table-wrap"><p class="empty-state">Loading groups…</p></div>
         </section>
       </div>
+
+      <section class="panel" id="participants" style="margin-bottom:16px">
+        <div class="panel-head">
+          <div><p class="eyebrow">Recipient directory</p><h2>Group participants</h2><p class="sub" id="participant-summary">Deduplicated across every discovered group. Participants can receive private ads until they reply STOP.</p></div>
+          <span class="badge" id="participant-count">0 participants</span>
+        </div>
+        <div class="toolbar">
+          <input id="participant-search" type="search" placeholder="Search by name or phone" aria-label="Search participants">
+          <select id="participant-view" aria-label="Participant view">
+            <option value="all">All participants</option>
+            <option value="new">New (last 7 days)</option>
+            <option value="multi">In multiple groups</option>
+            <option value="removed">Removed</option>
+            <option value="eligible">Messageable for private ads</option>
+            <option value="unsubscribed">Unsubscribed</option>
+          </select>
+          <select id="participant-group" aria-label="Filter by group"><option value="">All groups</option></select>
+          <div class="pagination"><button id="participant-prev" class="ghost small" type="button">Prev</button><span id="participant-page">Page 1</span><button id="participant-next" class="ghost small" type="button">Next</button></div>
+        </div>
+        <div id="participant-rows" class="table-wrap"><p class="empty-state">Loading participants…</p></div>
+        <div id="participant-detail" class="participant-panel" hidden></div>
+      </section>
     </section>
 
     <footer class="footer"><span>Quick Ads intelligence command centre · server-side distribution</span><span id="footer-source">${escapeHtml(publicUrl || 'Railway service')}</span></footer>

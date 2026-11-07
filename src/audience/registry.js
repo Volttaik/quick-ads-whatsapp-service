@@ -33,22 +33,35 @@ export class AudienceRegistry {
 
     this.loading = (async () => {
       try {
-        const [audience, groups, optOuts, settings] = await Promise.all([
+        const [audience, groups, optOuts, settings, participants] = await Promise.all([
           this.client.listAudience('subscribed'),
           this.client.listGroups(true),
           // Needed so an operator allowlist entry can never override a STOP.
           this.client.listAudience('unsubscribed'),
           this.client.getSettings(),
+          // Group participants are messageable without opt-in. The website
+          // already excludes anyone who replied STOP; the local set below is a
+          // second guard for a batch that started before the STOP arrived.
+          this.client.messageableParticipants(5000).catch(() => ({ recipients: [] })),
         ]);
         if (settings?.settings) this.settingsSnapshot = settings.settings;
+        const unsubscribed = new Set(
+          (optOuts.recipients || []).map((recipient) => String(recipient.phone || '').replace(/\D/g, '')),
+        );
+        const merged = new Map();
+        for (const recipient of audience.recipients || []) {
+          if (recipient.consentStatus !== 'subscribed' || !recipient.phone) continue;
+          merged.set(String(recipient.phone).replace(/\D/g, ''), recipient);
+        }
+        for (const recipient of participants.recipients || []) {
+          const phone = String(recipient.phone || '').replace(/\D/g, '');
+          if (!phone || unsubscribed.has(phone) || merged.has(phone)) continue;
+          merged.set(phone, { ...recipient, consentStatus: 'group_participant' });
+        }
         this.snapshot = {
-          recipients: (audience.recipients || []).filter(
-            (recipient) => recipient.consentStatus === 'subscribed' && recipient.phone,
-          ),
+          recipients: [...merged.values()],
           groups: groups.groups || [],
-          unsubscribed: new Set(
-            (optOuts.recipients || []).map((recipient) => String(recipient.phone || '').replace(/\D/g, '')),
-          ),
+          unsubscribed,
           at: Date.now(),
         };
         this.lastError = '';
@@ -176,8 +189,11 @@ export class AudienceRegistry {
     return state;
   }
 
-  async syncGroups(groups) {
-    const result = await this.client.syncGroups(groups);
+  async syncGroups(input) {
+    // Accepts either the legacy group array or the incremental payload with
+    // fullSync/removedGroupIds and per-group participants.
+    const payload = Array.isArray(input) ? { groups: input } : input || { groups: [] };
+    const result = await this.client.syncGroups(payload);
     this.invalidate();
     return result;
   }

@@ -513,6 +513,17 @@ export function createOwnerServer({ connection, processor, client, audience }) {
         return;
       }
 
+      if (method === 'GET' && path === '/owner/participants') {
+        const params = new URLSearchParams();
+        for (const key of ['q', 'view', 'group', 'page', 'pageSize', 'id']) {
+          const value = url.searchParams.get(key);
+          if (value) params.set(key, value);
+        }
+        const query = params.toString();
+        sendJson(response, 200, await client.participants(query));
+        return;
+      }
+
       if (method === 'GET' && path === '/owner/groups') {
         const [groups, counts] = await Promise.all([
           client.listGroups(false),

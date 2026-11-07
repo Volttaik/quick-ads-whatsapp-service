@@ -9,7 +9,7 @@
     "start": "node index.js",
     "dev": "node --watch index.js",
     "postinstall": "node scripts/patch-baileys.mjs",
-    "check": "node --check index.js && node --check src/config.js && node --check src/logger.js && node --check src/owner/dashboard.js && node --check src/api/client.js && node --check src/audience/registry.js && node --check src/inbound/handler.js && node --check src/connection/manager.js && node --check src/distribution/sender.js && node --check src/intelligence/engine.js && node --check src/media/download.js && node --check src/queue/rate-limiter.js && node --check src/submissions/processor.js && node --check src/owner/server.js && node --check src/owner/ui.js && node --check src/utils/errors.js",
+    "check": "node --check index.js && node --check src/config.js && node --check src/logger.js && node --check src/owner/dashboard.js && node --check src/api/client.js && node --check src/audience/registry.js && node --check src/inbound/handler.js && node --check src/connection/manager.js && node --check src/distribution/sender.js && node --check src/distribution/intro-ledger.js && node --check src/intelligence/engine.js && node --check src/media/download.js && node --check src/queue/rate-limiter.js && node --check src/submissions/processor.js && node --check src/owner/server.js && node --check src/owner/ui.js && node --check src/utils/errors.js",
     "check:intelligence": "node scripts/check-intelligence.mjs"
   },
   "dependencies": {
