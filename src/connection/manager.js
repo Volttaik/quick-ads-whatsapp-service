@@ -233,6 +233,7 @@ export class ConnectionManager {
             jid: message.key?.remoteJid || '',
             // Direct phone JID for LID-addressed chats, when WhatsApp provides it.
             senderPn: message.key?.senderPn || message.key?.participantPn || '',
+            participant: message.key?.participant || '',
             fromMe: Boolean(message.key?.fromMe),
             pushName: message.pushName || '',
             text: body,
@@ -389,6 +390,36 @@ export class ConnectionManager {
         allowsPromotions,
       };
     });
+  }
+
+  /**
+   * Verifies that a group message came from an admin and returns the group's
+   * current posting permissions. Used only for explicit in-group
+   * authorization commands; group membership never creates recipient consent.
+   */
+  async groupAuthorizationInfo(groupId, participantJid) {
+    if (!this.socket || !this.isConnected() || !groupId) return null;
+    const metadata = await this.socket.groupMetadata(groupId);
+    const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
+    const localId = (value) => String(value || '').split('@')[0].split(':')[0];
+    const me = participants.find(
+      (participant) =>
+        localId(participant.id) === localId(this.socket?.user?.id) ||
+        localId(participant.id) === String(this.socket?.user?.id || '').replace(/\D/g, ''),
+    );
+    const sender = participants.find((participant) => localId(participant.id) === localId(participantJid));
+    const botIsAdmin = me?.admin === 'admin' || me?.admin === 'superadmin';
+    return {
+      isAdmin: sender?.admin === 'admin' || sender?.admin === 'superadmin',
+      group: {
+        whatsappGroupId: metadata?.id || groupId,
+        name: metadata?.subject || '',
+        memberCount: participants.length,
+        announce: Boolean(metadata?.announce),
+        botIsAdmin: Boolean(botIsAdmin),
+        allowsPromotions: !metadata?.announce || botIsAdmin,
+      },
+    };
   }
 
   async joinGroup(inviteUrl) {

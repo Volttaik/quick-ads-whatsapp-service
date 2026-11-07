@@ -361,6 +361,12 @@ export function createOwnerServer({ connection, processor, client, audience }) {
         return;
       }
 
+      if (method === 'GET' && path === '/owner/intelligence') {
+        const intelligence = await client.recipientIntelligence();
+        sendJson(response, 200, intelligence);
+        return;
+      }
+
       if (method === 'GET' && path === '/owner/groups') {
         const [groups, counts] = await Promise.all([
           client.listGroups(false),

@@ -214,6 +214,10 @@ export class MainAppClient {
     return this.request('/api/internal/whatsapp/audience?count=1', { retries: 1, timeoutMs: 10_000 });
   }
 
+  recipientIntelligence() {
+    return this.request('/api/internal/whatsapp/intelligence', { retries: 1, timeoutMs: 20_000 });
+  }
+
   registerOptIn(input) {
     return this.request('/api/internal/whatsapp/audience/opt-in', {
       method: 'POST',

@@ -71,7 +71,10 @@ export function buildGroupCaption(ad) {
 
 /** Individual advertisements. Warm, concise, and never an unsubscribe footer. */
 export function buildIndividualCaption(ad) {
-  const parts = ['Hi 👋 Here is something new from Quick Ads.', `*${ad.title || 'Advertisement'}*`];
+  const parts = [
+    ad.discovery ? '✨ *WE FOUND SOMETHING FOR YOU!*' : 'Hi 👋 Here is something new from Quick Ads.',
+    `*${ad.title || 'Advertisement'}*`,
+  ];
   if (ad.description) parts.push(ad.description);
 
   const contact = contactBlock(ad);

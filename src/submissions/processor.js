@@ -105,7 +105,7 @@ export class SubmissionProcessor {
         .filter(Boolean),
     );
 
-    const addRecipient = (phone, whatsappId) => {
+    const addRecipient = (phone, whatsappId, recipientId = '') => {
       const number = digits(phone || whatsappId);
       if (!number || number.length < 8 || number.length > 15) return;
       if (ownNumber && number === ownNumber) return;
@@ -115,13 +115,17 @@ export class SubmissionProcessor {
       recipients.set(number, {
         type: 'recipient',
         address: number,
-        recipient: { whatsappId: whatsappId || number, consentStatus: 'subscribed' },
+        recipient: {
+          whatsappId: whatsappId || number,
+          recipientId: recipientId || undefined,
+          consentStatus: 'subscribed',
+        },
       });
     };
 
     for (const member of this.audience?.recipients?.() || []) {
       if (member.consentStatus && member.consentStatus !== 'subscribed') continue;
-      addRecipient(member.phone, member.whatsappId);
+      addRecipient(member.phone, member.whatsappId, member.id);
     }
     // DISTRIBUTION_RECIPIENTS is an additional allowlist, never a way to
     // message a number that has not opted in. Any entry not present in the
@@ -509,6 +513,7 @@ export class SubmissionProcessor {
       address: destination.address,
       type: destination.type,
       status: 'failed',
+      recipientId: destination.recipient?.recipientId || undefined,
     };
   }
 
@@ -555,6 +560,13 @@ export class SubmissionProcessor {
   }
 
   async deliver(submission, destination, media) {
+    // Campaign-level link, with the stable recipient ID appended for genuine
+    // per-recipient click attribution. The redirect validates that this
+    // recipient actually received the campaign before counting the click.
+    let trackingUrl = submission.trackingUrl || '';
+    if (trackingUrl && destination.type === 'recipient' && destination.recipient?.recipientId) {
+      trackingUrl += `${trackingUrl.includes('?') ? '&' : '?'}rid=${encodeURIComponent(destination.recipient.recipientId)}`;
+    }
     const ad = {
       title: submission.title,
       description: submission.message,
@@ -565,7 +577,7 @@ export class SubmissionProcessor {
       facebookUrl: submission.facebookUrl,
       otherSocialUrl: submission.otherSocialUrl,
       // Campaign-specific signed redirect, so clicks are counted honestly.
-      trackingUrl: submission.trackingUrl || '',
+      trackingUrl,
       mediaType: submission.media?.type || null,
       mimeType: submission.media?.mimeType || null,
       includeContactCard: config.distribution.includeContactCard,
@@ -616,6 +628,7 @@ export class SubmissionProcessor {
             address: destination.address,
             type: destination.type,
             messageId,
+            recipientId: destination.recipient?.recipientId || undefined,
           });
         } catch (recordError) {
           logger.warn(

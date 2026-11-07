@@ -116,6 +116,28 @@ export function dashboardPage({ publicUrl = '' } = {}) {
   </div>
 
   <div class="card">
+    <h2>Recipient intelligence</h2>
+    <p class="muted">Live recipient, delivery, conversation and group activity. Internal IDs are shown only in this password-protected owner console.</p>
+    <div id="intel-error" class="error" style="display:none"></div>
+    <div class="grid" id="intel-counts" style="margin-top:12px"></div>
+    <div class="row" style="margin-top:18px">
+      <div class="grow">
+        <h3 style="font-size:14px">Top interests</h3>
+        <table><thead><tr><th>Category</th><th>Recipients</th></tr></thead><tbody id="intel-interests"><tr><td colspan="2" class="muted">Loading…</td></tr></tbody></table>
+      </div>
+      <div class="grow">
+        <h3 style="font-size:14px">Recent group posts</h3>
+        <table><thead><tr><th>Group</th><th>Advertisement</th><th>When</th></tr></thead><tbody id="intel-group-posts"><tr><td colspan="3" class="muted">Loading…</td></tr></tbody></table>
+      </div>
+    </div>
+    <h3 style="font-size:14px;margin-top:18px">Recent recipients</h3>
+    <div style="overflow-x:auto"><table>
+      <thead><tr><th>Recipient</th><th>Status</th><th>Interests</th><th>Ads</th><th>Last active</th></tr></thead>
+      <tbody id="intel-recipients"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+    </table></div>
+  </div>
+
+  <div class="card">
     <h2>Auto approval & frequency</h2>
     <div class="row">
       <div class="grow">
@@ -206,6 +228,7 @@ function approvalRows(counts) {
 }
 
 async function loadAudience() {
+  void loadIntelligence();
   try {
     const data = await api('/owner/audience');
     audienceRows(data.counts);
@@ -257,6 +280,110 @@ async function loadAudience() {
     const tr = document.createElement('tr'); const td = document.createElement('td');
     td.colSpan = 4; td.className = 'error'; td.textContent = error.message;
     tr.append(td); $('recipient-rows').append(tr);
+  }
+}
+
+function intelCell(text, className = '') {
+  const td = document.createElement('td');
+  td.textContent = text;
+  if (className) td.className = className;
+  return td;
+}
+
+function emptyRow(body, columns, message) {
+  body.textContent = '';
+  const tr = document.createElement('tr');
+  const td = document.createElement('td');
+  td.colSpan = columns; td.className = 'muted'; td.textContent = message;
+  tr.append(td); body.append(tr);
+}
+
+async function loadIntelligence() {
+  try {
+    const data = await api('/owner/intelligence');
+    showError('intel-error', '');
+    const counts = data.counts || {};
+    const deliveries = data.deliveries || {};
+    const groups = data.groups || {};
+    const conversations = data.conversations || {};
+    const grid = $('intel-counts');
+    grid.textContent = '';
+    for (const [label, value] of [
+      ['Total recipients', counts.totalRecipients],
+      ['Active (7 days)', counts.active7d],
+      ['New (7 days)', counts.new7d],
+      ['Opted in', counts.subscribed],
+      ['Unsubscribed', counts.unsubscribed],
+      ['Approved', counts.approved],
+      ['Individual ads sent', deliveries.individualSent],
+      ['Sent today', deliveries.individualToday],
+      ['Failed messages', deliveries.failed],
+      ['Active groups', groups.active],
+      ['Group posts', groups.posts],
+      ['Conversations (7 days)', conversations.active7d],
+    ]) {
+      const div = document.createElement('div'); div.className = 'stat';
+      const b = document.createElement('b'); b.textContent = String(value || 0);
+      const span = document.createElement('span'); span.className = 'muted'; span.textContent = label;
+      div.append(b, span); grid.append(div);
+    }
+
+    const interests = $('intel-interests');
+    const rows = data.interests || [];
+    if (!rows.length) emptyRow(interests, 2, 'No saved interests yet.');
+    else {
+      interests.textContent = '';
+      for (const item of rows) {
+        const tr = document.createElement('tr');
+        tr.append(intelCell(item.name), intelCell(String(item.total), 'muted'));
+        interests.append(tr);
+      }
+    }
+
+    const posts = $('intel-group-posts');
+    const groupPosts = data.recentGroupPosts || [];
+    if (!groupPosts.length) emptyRow(posts, 3, 'No successful group posts yet.');
+    else {
+      posts.textContent = '';
+      for (const post of groupPosts) {
+        const tr = document.createElement('tr');
+        tr.append(
+          intelCell(post.groupName || post.groupJid),
+          intelCell(post.title),
+          intelCell(new Date(post.at).toLocaleString(), 'muted'),
+        );
+        posts.append(tr);
+      }
+    }
+
+    const recipients = $('intel-recipients');
+    const people = data.recentRecipients || [];
+    if (!people.length) emptyRow(recipients, 5, 'No recipients have interacted yet.');
+    else {
+      recipients.textContent = '';
+      for (const person of people) {
+        const tr = document.createElement('tr');
+        const who = document.createElement('td');
+        const name = document.createElement('div'); name.textContent = person.displayName || 'WhatsApp user';
+        const phone = document.createElement('code'); phone.textContent = '+' + person.phone;
+        const id = document.createElement('div'); id.className = 'muted'; id.textContent = person.id;
+        who.append(name, phone, id);
+        const status = document.createElement('td');
+        const badge = document.createElement('span'); pill(badge, person.subscriptionStatus || person.consentStatus); status.append(badge);
+        const interest = document.createElement('td');
+        interest.textContent = (person.interests || []).join(', ') || '—';
+        tr.append(
+          who,
+          status,
+          interest,
+          intelCell(String(person.totalAds || 0)),
+          intelCell(person.lastInteractionAt ? new Date(person.lastInteractionAt).toLocaleString() : '—', 'muted'),
+        );
+        recipients.append(tr);
+      }
+    }
+  } catch (error) {
+    showError('intel-error', error.message);
   }
 }
 
