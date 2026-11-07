@@ -159,7 +159,9 @@ export class ConnectionManager {
         version,
         auth: state,
         logger: baileysLogger,
-        browser: Browsers.macOS('Desktop'),
+        // WhatsApp validates this identity for pairing-code requests; a
+        // canonical browser name is accepted where "Desktop" can be refused.
+        browser: Browsers.macOS('Chrome'),
         printQRInTerminal: false,
         syncFullHistory: false,
         markOnlineOnConnect: false,
