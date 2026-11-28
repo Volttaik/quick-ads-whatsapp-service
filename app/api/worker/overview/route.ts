@@ -1,0 +1,86 @@
+import { type NextRequest } from 'next/server';
+import QRCode from 'qrcode';
+import { errorResponse, json } from '@/lib/api';
+import { requireWorker } from '@/lib/auth/admin';
+import { all } from '@/lib/db/client';
+import { getPlatformSettings } from '@/lib/db/platform-settings';
+import {
+  listWorkerAccounts,
+  listWorkerWithdrawals,
+  workerTotals,
+} from '@/lib/db/workers';
+import { maskPhone } from '@/lib/phone';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+/** Everything the worker dashboard shows, from database records only. */
+export async function GET(_request: NextRequest) {
+  try {
+    const user = await requireWorker();
+    if (user.role !== 'worker') {
+      // An administrator viewing the worker area has no worker ledger.
+      return json({
+        worker: { id: user.id, name: user.name, email: user.email, role: user.role },
+        totals: { accounts: 0, connectedAccounts: 0, messagesSent: 0, delivered: 0, earnedKobo: 0, committedKobo: 0, availableKobo: 0 },
+        accounts: [],
+        withdrawals: [],
+        deliveries: [],
+        settings: null,
+      });
+    }
+
+    const [totals, accounts, withdrawals, settings, deliveries] = await Promise.all([
+      workerTotals(user.id),
+      listWorkerAccounts(user.id),
+      listWorkerWithdrawals(user.id),
+      getPlatformSettings(),
+      all<{
+        status: string;
+        submitted_at: string | null;
+        delivered_at: string | null;
+        title: string;
+        phone: string;
+      }>(
+        `SELECT d.status, d.submitted_at, d.delivered_at, a.title, d.phone
+           FROM delivery_messages d JOIN advertisements a ON a.id = d.advertisement_id
+          WHERE d.worker_id = ? AND d.channel = 'whatsapp'
+          ORDER BY d.created_at DESC LIMIT 25`,
+        [user.id],
+      ),
+    ]);
+
+    const accountsWithQr = await Promise.all(
+      accounts.map(async (account) => ({
+        ...account,
+        qrImage:
+          account.status === 'qr' && account.qr
+            ? await QRCode.toDataURL(account.qr, { margin: 1, width: 320 }).catch(() => '')
+            : '',
+        qr: undefined,
+      })),
+    );
+
+    return json({
+      worker: { id: user.id, name: user.name, email: user.email, role: user.role },
+      totals,
+      accounts: accountsWithQr,
+      withdrawals,
+      settings: {
+        dailyMessageMode: settings.dailyMessageMode,
+        rewardPerMessageKobo: settings.rewardPerMessageKobo,
+        minimumWithdrawalKobo: settings.minimumWithdrawalKobo,
+        messagingPaused: settings.messagingPaused,
+      },
+      deliveries: deliveries.map((row) => ({
+        status: row.status,
+        title: row.title,
+        sentAt: row.submitted_at,
+        deliveredAt: row.delivered_at,
+        phone: maskPhone(row.phone),
+      })),
+    });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}

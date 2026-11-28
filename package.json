@@ -1,22 +1,48 @@
 {
-  "name": "quick-ads-whatsapp-service",
-  "version": "2.1.0",
+  "name": "quick-ads",
+  "version": "2.0.0",
   "private": true,
-  "type": "module",
-  "description": "Centrally operated WhatsApp distribution service for Quick Ads",
-  "main": "index.js",
   "scripts": {
-    "start": "node index.js",
-    "dev": "node --watch index.js",
-    "postinstall": "node scripts/patch-baileys.mjs",
-    "check": "node --check index.js && node --check src/config.js && node --check src/logger.js && node --check src/owner/dashboard.js && node --check src/api/client.js && node --check src/audience/registry.js && node --check src/inbound/handler.js && node --check src/connection/manager.js && node --check src/distribution/sender.js && node --check src/distribution/intro-ledger.js && node --check src/intelligence/engine.js && node --check src/media/download.js && node --check src/queue/rate-limiter.js && node --check src/submissions/processor.js && node --check src/owner/server.js && node --check src/owner/ui.js && node --check src/utils/errors.js",
-    "check:intelligence": "node scripts/check-intelligence.mjs"
+    "dev": "next dev",
+    "build": "next build",
+    "start": "node scripts/start.mjs",
+    "start:web": "next start",
+    "whatsapp": "node whatsapp/index.mjs",
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "node scripts/migrate.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1163.0",
+    "@aws-sdk/s3-request-presigner": "^3.1163.0",
+    "@heroui/react": "2.7.11",
+    "@libsql/client": "^0.18.0",
     "@whiskeysockets/baileys": "7.0.0-rc14",
+    "bcryptjs": "^3.0.3",
+    "clsx": "^2.1.1",
+    "framer-motion": "^12.34.3",
+    "lucide-react": "^0.476.0",
+    "next": "16.4.5",
     "pino": "10.4.0",
     "qrcode": "1.5.4",
-    "three": "0.187.0"
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "recharts": "^2.15.1",
+    "resend": "^6.25.0",
+    "server-only": "^0.0.1",
+    "sonner": "^2.0.1",
+    "tailwind-merge": "^3.0.2",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "postcss": "^8.5.3",
+    "tailwindcss": "^3.4.17",
+    "tailwindcss-animate": "^1.0.7",
+    "typescript": "^5.7.3"
   },
   "engines": {
     "node": "22.x"

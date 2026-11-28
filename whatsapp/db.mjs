@@ -1,0 +1,55 @@
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { createClient } from '@libsql/client';
+
+/**
+ * The delivery runtime reads and writes the same database as the website.
+ * There is one Railway deployment and one database, so a worker account, an
+ * advertisement and its delivery are never split across systems.
+ */
+function databaseUrl() {
+  const configured = process.env.TURSO_DATABASE_URL?.trim();
+  if (configured) return configured;
+  const directory = path.join(process.cwd(), '.data');
+  mkdirSync(directory, { recursive: true });
+  return `file:${path.join(directory, 'quick-ads.db')}`;
+}
+
+export const client = createClient({
+  url: databaseUrl(),
+  authToken: process.env.TURSO_AUTH_TOKEN || undefined,
+});
+
+export async function all(sql, args = []) {
+  const result = await client.execute({ sql, args });
+  return result.rows.map((row) => ({ ...row }));
+}
+
+export async function one(sql, args = []) {
+  const rows = await all(sql, args);
+  return rows[0] ?? null;
+}
+
+export async function run(sql, args = []) {
+  return client.execute({ sql, args });
+}
+
+export function isoNow() {
+  return new Date().toISOString();
+}
+
+export function dayKey(date = new Date()) {
+  return date.toISOString().slice(0, 10);
+}
+
+export async function settings() {
+  const row = await one("SELECT * FROM platform_settings WHERE id = 'default'");
+  return {
+    dailyMessageMode: Number(row?.daily_message_mode) === 2 ? 2 : 1,
+    rewardKobo: Number(row?.reward_per_message_kobo) || 0,
+    minimumWithdrawalKobo: Number(row?.minimum_withdrawal_kobo) || 0,
+    paused: Number(row?.messaging_paused) === 1,
+    batchSize: Number(row?.batch_size) || 25,
+    maxAttempts: Number(row?.max_attempts) || 3,
+  };
+}

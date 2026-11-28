@@ -1,4 +1,15 @@
-node_modules
-data
+node_modules/
+.next/
+.data/
+out/
+*.tsbuildinfo
+
 .env
+.env.*
+!.env.example
+!.env.*.example
+
 *.log
+
+# Deployment env export (contains real secrets)
+env.txt
