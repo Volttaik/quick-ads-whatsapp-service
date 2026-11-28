@@ -34,7 +34,23 @@ function Hero() {
         </motion.div>
         <motion.div initial={{ opacity: 0, y: 40 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7, delay: 0.15 }} className="relative flex justify-center">
           <div className="absolute bottom-0 h-[70%] w-[80%] rounded-t-full bg-gradient-to-t from-orange-200/70 to-orange-100/0 dark:hidden" />
-          <img src="https://images.fillout.com/917623/v8v5aazidi/generated-images/u5QtZVY3sGffBcnFG3LWLa/img_U9JzLwVR9t3BF0fd.jpg" alt="Quick Ads character waving welcome" className="character relative h-[420px] w-auto md:h-[560px]" />
+          <div className="relative flex h-[360px] w-full flex-col items-center justify-center rounded-2xl bg-gradient-to-br from-orange-100 via-amber-50 to-orange-100/40 p-8 md:h-[480px]">
+            <div className="relative flex h-48 w-48 items-center justify-center rounded-full bg-white/70 shadow-sm">
+              <svg className="h-32 w-32 text-orange-600" viewBox="0 0 120 120" aria-hidden="true">
+                <circle cx="60" cy="60" r="56" fill="none" stroke="currentColor" strokeWidth="6" />
+                <circle cx="60" cy="60" r="30" fill="none" stroke="currentColor" strokeWidth="6" strokeDasharray="180 180" strokeLinecap="round" className="transition-all duration-700" style={{ transform: 'rotate(-90deg)' }} />
+                <text x="50" y="57" textAnchor="middle" className="fill-orange-700 text-[26px] font-bold">Q</text>
+                <text x="50" y="82" textAnchor="middle" className="fill-orange-500 text-[13px] uppercase tracking-widest">Quick</text>
+                <text x="50" y="98" textAnchor="middle" className="fill-orange-400 text-[11px] uppercase tracking-widest">Ads</text>
+              </svg>
+            </div>
+            <p className="mt-6 text-sm text-default-500">Subscribe · Post · Deliver</p>
+            <div className="mt-4 flex gap-3 text-sm font-medium text-default-700">
+              <span className="rounded-full bg-orange-100 px-3 py-1 text-orange-700">WhatsApp</span>
+              <span className="rounded-full bg-amber-100 px-3 py-1 text-amber-800">Nigeria</span>
+              <span className="rounded-full bg-primary px-3 py-1 text-primary-600">Consent-first</span>
+            </div>
+          </div>
         </motion.div>
       </div>
     </section>
