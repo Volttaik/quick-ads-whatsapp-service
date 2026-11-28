@@ -2,7 +2,7 @@
   "$schema": "https://railway.com/railway.schema.json",
   "build": {
     "builder": "NIXPACKS",
-    "buildCommand": "_NPM_CACHE=/root/.npm && [ -d /app/node_modules/.cache ] && rm -rf /app/node_modules/.cache; npm ci --cache  && npm run build"
+    "buildCommand": "_NPM_CACHE=/root/.npm && [ -d /app/node_modules/.cache ] && rm -rf /app/node_modules/.cache; npm ci --cache $_NPM_CACHE && npm run build"
   },
   "deploy": {
     "startCommand": "npm start",
