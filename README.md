@@ -95,7 +95,7 @@ sessions are stored under `WHATSAPP_DATA_DIR` (default `.data/whatsapp`).
 
 ## Railway deployment
 
-`railway.json` builds with Nixpacks (`npm ci && npm run build`) and starts
+`railway.json` builds with Nixpacks (`npm ci --cache /root/.npm && npm run build`) and starts
 `npm start`, which supervises the Next.js server and the Baileys runtime in one
 container. The health check is `/api/health`.
 
