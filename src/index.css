@@ -145,13 +145,22 @@
     ever depends on JavaScript animation state.
   */
   .route-fade {
-    animation: route-fade 0.22s ease-out;
+    animation: route-fade 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   }
   @keyframes route-fade {
     from {
       opacity: 0;
-      transform: translateY(4px);
+      transform: translateY(6px);
     }
+  }
+  /*
+    Touch targets: remove the grey tap flash and double-tap zoom delay on the
+    controls that are tapped most (navigation, segmented filters, list rows).
+  */
+  a,
+  button {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
   }
   @media (prefers-reduced-motion: reduce) {
     .route-fade {

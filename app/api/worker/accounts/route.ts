@@ -7,7 +7,12 @@ import { createWorkerAccount, listWorkerAccounts } from '@/lib/db/workers';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const schema = z.object({ label: z.string().trim().max(80).optional() });
+const schema = z.object({
+  phone: z.string().trim().min(7, 'Enter the WhatsApp number with its country code.').max(25),
+  /** QR scanning, or an eight-character code typed on the phone. */
+  method: z.enum(['qr', 'pairing']).optional(),
+  label: z.string().trim().max(80).optional(),
+});
 
 export async function GET() {
   try {
@@ -19,7 +24,11 @@ export async function GET() {
   }
 }
 
-/** Creates a pairing session. The Baileys runtime attaches the QR a moment later. */
+/**
+ * Starts a WhatsApp link for the worker's phone number. The Baileys runtime
+ * attaches the QR code or pairing code a moment later, and the worker
+ * dashboard polls until the account reports `connected`.
+ */
 export async function POST(request: NextRequest) {
   try {
     assertSameOrigin(request);
@@ -28,7 +37,11 @@ export async function POST(request: NextRequest) {
       return json({ error: 'Only a service worker can connect a WhatsApp account.' }, 403);
     }
     const input = await parseBody(request, schema);
-    const account = await createWorkerAccount(user.id, input.label || '');
+    const account = await createWorkerAccount(user.id, {
+      phone: input.phone,
+      method: input.method || 'qr',
+      label: input.label,
+    });
     return json({ account }, 201);
   } catch (error) {
     return errorResponse(error);

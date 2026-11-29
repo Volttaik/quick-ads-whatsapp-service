@@ -33,11 +33,22 @@ async function saveQr(accountId, qr) {
   );
 }
 
+async function savePairingCode(accountId, code) {
+  await run(
+    `UPDATE whatsapp_accounts
+        SET status = 'qr', pairing_code = ?, qr = '', qr_expires_at = NULL,
+            last_error = '', updated_at = ?
+      WHERE id = ?`,
+    [String(code || '').toUpperCase().slice(0, 16), isoNow(), accountId],
+  );
+  log(`account ${accountId} pairing code ready`);
+}
+
 async function saveOpen(accountId, userJid) {
   const phone = String(userJid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
   await run(
     `UPDATE whatsapp_accounts
-        SET status = 'connected', qr = '', qr_expires_at = NULL,
+        SET status = 'connected', qr = '', qr_expires_at = NULL, pairing_code = '',
             phone_number = ?, last_connected_at = ?, last_error = '', updated_at = ?
       WHERE id = ?`,
     [phone, isoNow(), isoNow(), accountId],
@@ -50,7 +61,7 @@ async function saveClose(accountId, { statusCode, reason }) {
   const status = kind === 'loggedOut' ? 'disconnected' : kind === 'replaced' ? 'error' : 'connecting';
   await run(
     `UPDATE whatsapp_accounts
-        SET status = ?, qr = '', qr_expires_at = NULL, last_error = ?, updated_at = ?
+        SET status = ?, qr = '', qr_expires_at = NULL, pairing_code = '', last_error = ?, updated_at = ?
       WHERE id = ?`,
     [status, String(reason || '').slice(0, 400), isoNow(), accountId],
   );
@@ -143,7 +154,7 @@ async function handleInbound(session, message) {
 
 async function connectedAccounts() {
   return all(
-    `SELECT w.id, w.worker_id, w.status, w.label
+    `SELECT w.id, w.worker_id, w.status, w.label, w.pairing_phone, w.pairing_method, w.pairing_code
        FROM whatsapp_accounts w JOIN users u ON u.id = w.worker_id
       WHERE w.status <> 'disconnected' AND u.suspended_at IS NULL
       ORDER BY w.created_at ASC`,
@@ -161,6 +172,12 @@ async function syncSessions() {
     if (sessions.has(account.id)) continue;
     const session = new AccountSession(account, {
       onQr: (qr) => saveQr(account.id, qr),
+      onPairingCode: (code) => savePairingCode(account.id, code),
+      onPairingError: (message) =>
+        run(
+          `UPDATE whatsapp_accounts SET last_error = ?, updated_at = ? WHERE id = ?`,
+          [`Pairing code failed: ${message}`.slice(0, 400), isoNow(), account.id],
+        ).catch(() => undefined),
       onOpen: (jid) => saveOpen(account.id, jid),
       onClose: (info) => saveClose(account.id, info),
       onReceipt: async (id, level) => {

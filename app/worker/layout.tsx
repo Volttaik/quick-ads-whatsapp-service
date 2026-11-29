@@ -17,20 +17,19 @@ export default async function WorkerLayout({ children }: { children: ReactNode }
   return (
     <div className="min-h-screen bg-background">
       <header className="sticky top-0 z-30 border-b border-default-200 bg-background/85 backdrop-blur-lg">
-        <div className="mx-auto flex h-16 max-w-6xl items-center gap-4 px-4 md:px-6">
+        <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 md:h-16 md:gap-4 md:px-6">
           <Logo to="/worker" />
-          <span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+          <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 md:px-2.5 md:py-1 md:text-xs">
             WhatsApp Service
           </span>
-          <div className="ml-auto flex items-center gap-4 text-sm">
-            <span className="hidden text-default-500 sm:inline">{user.email}</span>
-            {user.isAdmin && <Link href="/admin" className="text-primary">Administration</Link>}
-            <Link href="/" className="text-default-500 hover:text-foreground">Quick Ads</Link>
+          <div className="ml-auto flex items-center gap-3 text-sm">
+            <span className="hidden text-default-500 lg:inline">{user.email}</span>
+            {user.isAdmin && <Link href="/admin" className="text-xs text-primary md:text-sm">Admin</Link>}
             <LogoutButton />
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-6xl px-4 py-8 md:px-6">{children}</main>
+      <main className="mx-auto max-w-6xl px-4 py-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] md:px-6 md:py-8">{children}</main>
     </div>
   );
 }

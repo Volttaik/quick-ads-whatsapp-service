@@ -18,8 +18,12 @@ export type WorkerAccount = {
   label: string;
   phoneNumber: string;
   status: 'connecting' | 'qr' | 'connected' | 'disconnected' | 'error';
+  /** How this account is being linked. */
+  method: 'qr' | 'pairing';
   qr: string;
   qrExpiresAt: string | null;
+  /** Eight-character code to type on the phone, when pairing was chosen. */
+  pairingCode: string;
   lastConnectedAt: string | null;
   lastError: string;
   messagesSent: number;
@@ -34,6 +38,8 @@ type AccountRow = {
   status: WorkerAccount['status'];
   qr: string;
   qr_expires_at: string | null;
+  pairing_method: string;
+  pairing_code: string;
   last_connected_at: string | null;
   last_error: string;
   messages_sent: number;
@@ -46,8 +52,10 @@ export function serializeAccount(row: AccountRow, includeQr = false): WorkerAcco
     label: row.label,
     phoneNumber: row.phone_number,
     status: row.status,
+    method: row.pairing_method === 'pairing' ? 'pairing' : 'qr',
     qr: includeQr && row.status === 'qr' ? row.qr : '',
     qrExpiresAt: includeQr ? row.qr_expires_at : null,
+    pairingCode: includeQr && row.status !== 'connected' ? row.pairing_code : '',
     lastConnectedAt: row.last_connected_at,
     lastError: row.last_error,
     messagesSent: Number(row.messages_sent) || 0,
@@ -63,7 +71,24 @@ export async function listWorkerAccounts(workerId: string, includeQr = true) {
   return rows.map((row) => serializeAccount(row, includeQr));
 }
 
-export async function createWorkerAccount(workerId: string, label: string) {
+/**
+ * Starts a WhatsApp link.
+ *
+ * The worker never "adds" an account: they enter the phone number of the
+ * WhatsApp account they want to link and choose how to link it. The row is
+ * created in `connecting` state and the Baileys runtime picks it up on its
+ * next tick, producing either a QR image or a pairing code.
+ */
+export async function createWorkerAccount(
+  workerId: string,
+  input: { phone: string; method: 'qr' | 'pairing'; label?: string },
+) {
+  // An international number: 7–15 digits, never a local trunk zero.
+  const phone = String(input.phone || '').replace(/\D/g, '').replace(/^0+/, '');
+  if (phone.length < 7 || phone.length > 15) {
+    throw new ApiError(422, 'Enter the WhatsApp number with its country code, for example 2348012345678.');
+  }
+  const method = input.method === 'pairing' ? 'pairing' : 'qr';
   const count = await one<{ total: number }>(
     "SELECT COUNT(*) AS total FROM whatsapp_accounts WHERE worker_id = ? AND status <> 'disconnected'",
     [workerId],
@@ -71,13 +96,30 @@ export async function createWorkerAccount(workerId: string, label: string) {
   if (Number(count?.total) >= 10) {
     throw new ApiError(409, 'You already have the maximum of 10 connected accounts.');
   }
+  // The same number cannot be linked twice at the same time.
+  const duplicate = await one<{ id: string }>(
+    `SELECT id FROM whatsapp_accounts
+      WHERE worker_id = ? AND status <> 'disconnected'
+        AND (pairing_phone = ? OR phone_number = ?)`,
+    [workerId, phone, phone],
+  );
+  if (duplicate) throw new ApiError(409, 'That WhatsApp number is already linked to your account.');
+
   const now = isoNow();
   const id = newId();
   await run(
     `INSERT INTO whatsapp_accounts
-      (id, worker_id, label, status, created_at, updated_at)
-     VALUES (?, ?, ?, 'connecting', ?, ?)`,
-    [id, workerId, label.slice(0, 80) || `WhatsApp ${Number(count?.total) + 1}`, now, now],
+      (id, worker_id, label, status, pairing_phone, pairing_method, pairing_code, created_at, updated_at)
+     VALUES (?, ?, ?, 'connecting', ?, ?, '', ?, ?)`,
+    [
+      id,
+      workerId,
+      (input.label || '').slice(0, 80) || `WhatsApp …${phone.slice(-4)}`,
+      phone,
+      method,
+      now,
+      now,
+    ],
   );
   const row = await one<AccountRow>('SELECT * FROM whatsapp_accounts WHERE id = ?', [id]);
   return serializeAccount(row!, true);

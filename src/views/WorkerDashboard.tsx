@@ -1,21 +1,23 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Button, Chip, Input, Select, SelectItem } from '@heroui/react';
+import { Button, Chip, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Select, SelectItem } from '@heroui/react';
 import {
+  ArrowDownToLine,
   BadgeCheck,
   Banknote,
   CircleDollarSign,
+  Copy,
+  KeyRound,
   MessageSquare,
-  Plus,
   QrCode,
   RefreshCw,
   Smartphone,
   Unplug,
   Wallet,
 } from 'lucide-react';
-import { PageHeader, Panel, StatCard } from '@/components/ui';
+import { EmptyState, ListRow, Section, Segmented, StatTile } from '@/components/ui';
 import { formatNaira } from '@/lib/packages';
 
 type Account = {
@@ -23,7 +25,9 @@ type Account = {
   label: string;
   phoneNumber: string;
   status: 'connecting' | 'qr' | 'connected' | 'disconnected' | 'error';
+  method?: 'qr' | 'pairing';
   qrImage: string;
+  pairingCode?: string;
   lastConnectedAt: string | null;
   lastError: string;
   messagesSent: number;
@@ -79,13 +83,19 @@ const statusColor: Record<string, 'success' | 'warning' | 'danger' | 'default'> 
 
 const money = (kobo: number) => formatNaira(Math.round(kobo || 0) / 100);
 
+type Tab = 'connect' | 'earnings';
+
 export default function WorkerDashboard() {
   const [data, setData] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
-  const [adding, setAdding] = useState(false);
-  const [label, setLabel] = useState('');
+  const [tab, setTab] = useState<Tab>('connect');
+  const [phone, setPhone] = useState('');
+  const [method, setMethod] = useState<'qr' | 'pairing'>('qr');
+  const [connecting, setConnecting] = useState(false);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [disconnectTarget, setDisconnectTarget] = useState<Account | null>(null);
   const [amount, setAmount] = useState('');
-  const [method, setMethod] = useState('bank_transfer');
+  const [withdrawMethod, setWithdrawMethod] = useState('bank_transfer');
   const [destination, setDestination] = useState('');
   const [requesting, setRequesting] = useState(false);
 
@@ -106,39 +116,52 @@ export default function WorkerDashboard() {
     void load();
   }, [load]);
 
-  // Poll faster only while a pairing QR can be on screen.
+  // Poll quickly only while a link is in progress.
+  const linking = data?.accounts.some((account) => account.status === 'qr' || account.status === 'connecting');
   useEffect(() => {
-    const pairing = data?.accounts.some((account) => account.status === 'qr' || account.status === 'connecting');
-    const timer = setInterval(() => void load(), pairing ? 4000 : 30_000);
+    const timer = setInterval(() => void load(), linking ? 4000 : 30_000);
     return () => clearInterval(timer);
-  }, [data?.accounts, load]);
+  }, [linking, load]);
 
-  const addAccount = async () => {
-    setAdding(true);
+  const startLink = async (nextMethod: 'qr' | 'pairing') => {
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length < 7) {
+      toast.error('Enter the WhatsApp number with its country code.');
+      return;
+    }
+    setConnecting(true);
+    setMethod(nextMethod);
     try {
       const response = await fetch('/api/worker/accounts', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ label }),
+        body: JSON.stringify({ phone: digits, method: nextMethod }),
       });
-      const payload = (await response.json()) as { error?: string };
+      const payload = (await response.json()) as { account?: Account; error?: string };
       if (!response.ok) throw new Error(payload.error || 'Could not start the connection.');
-      toast.success('Pairing started. Scan the QR code with WhatsApp on the phone.');
-      setLabel('');
+      setPendingId(payload.account?.id || null);
+      toast.success(
+        nextMethod === 'pairing'
+          ? 'Pairing code requested. It appears below in a moment.'
+          : 'QR code requested. It appears below in a moment.',
+      );
+      setPhone('');
       await load();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not start the connection.');
     } finally {
-      setAdding(false);
+      setConnecting(false);
     }
   };
 
-  const disconnect = async (id: string) => {
+  const disconnect = async () => {
+    if (!disconnectTarget) return;
     try {
-      const response = await fetch(`/api/worker/accounts/${id}`, { method: 'DELETE' });
+      const response = await fetch(`/api/worker/accounts/${disconnectTarget.id}`, { method: 'DELETE' });
       const payload = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(payload.error || 'Could not disconnect the account.');
       toast.success('Account disconnected.');
+      setDisconnectTarget(null);
       await load();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not disconnect the account.');
@@ -152,7 +175,7 @@ export default function WorkerDashboard() {
       const response = await fetch('/api/worker/withdrawals', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ amount, destination, method }),
+        body: JSON.stringify({ amount, destination, method: withdrawMethod }),
       });
       const payload = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(payload.error || 'Could not request the withdrawal.');
@@ -167,18 +190,35 @@ export default function WorkerDashboard() {
     }
   };
 
+  const copyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      toast.success('Pairing code copied.');
+    } catch {
+      toast.error('Copy the code manually.');
+    }
+  };
+
+  const accounts = data?.accounts ?? [];
+  const linkedCount = accounts.filter((account) => account.status === 'connected').length;
+  const pending = useMemo(() => accounts.find((account) => account.id === pendingId) || accounts.find((account) => account.status === 'qr' || account.status === 'connecting'), [accounts, pendingId]);
+
   return (
-    <div className="flex flex-col gap-6">
-      <PageHeader
-        eyebrow="WhatsApp service"
-        title={data ? `Welcome, ${data.worker.name.split(' ')[0]}` : 'WhatsApp service'}
-        subtitle="Connect a WhatsApp account, deliver approved advertisements and earn ₦100 for every confirmed delivery."
-        actions={
-          <Button size="sm" variant="flat" startContent={<RefreshCw className="h-4 w-4" />} onPress={() => void load()}>
-            Refresh
-          </Button>
-        }
-      />
+    <div className="flex flex-col gap-5">
+      <section className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-xs font-medium uppercase tracking-[0.08em] text-primary">WhatsApp service</p>
+          <h1 className="mt-1 truncate text-2xl font-semibold tracking-tight">
+            {data ? `Hi, ${data.worker.name.split(' ')[0]}` : 'Loading…'}
+          </h1>
+          <p className="mt-1 text-sm text-default-500">
+            {linkedCount} of {accounts.length || 0} account{accounts.length === 1 ? '' : 's'} connected · {data?.totals.delivered ?? 0} confirmed deliveries
+          </p>
+        </div>
+        <Button isIconOnly size="sm" variant="flat" aria-label="Refresh" onPress={() => void load()}>
+          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+        </Button>
+      </section>
 
       {data?.settings?.messagingPaused && (
         <div className="rounded-large border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-700 dark:border-warning-900 dark:bg-warning-950/40 dark:text-warning-300">
@@ -186,208 +226,299 @@ export default function WorkerDashboard() {
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-x-4 gap-y-6 lg:grid-cols-4">
-        <StatCard icon={<Smartphone />} label="Connected accounts" value={String(data?.totals.connectedAccounts ?? 0)} />
-        <StatCard icon={<MessageSquare />} label="Confirmed deliveries" value={String(data?.totals.delivered ?? 0)} />
-        <StatCard icon={<CircleDollarSign />} label="Total earned" value={money(data?.totals.earnedKobo ?? 0)} />
-        <StatCard icon={<Wallet />} label="Available balance" value={money(data?.totals.availableKobo ?? 0)} />
-      </div>
+      <Segmented
+        ariaLabel="Worker sections"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { key: 'connect', label: 'WhatsApp' },
+          { key: 'earnings', label: 'Earnings' },
+        ]}
+      />
 
-      <Panel
-        title="WhatsApp accounts"
-        action={
-          <div className="flex items-center gap-2">
-            <Input
-              size="sm"
-              radius="lg"
-              placeholder="Account label (optional)"
-              value={label}
-              onValueChange={setLabel}
-              className="w-44"
-            />
-            <Button size="sm" color="primary" isLoading={adding} startContent={<Plus className="h-4 w-4" />} onPress={() => void addAccount()}>
-              Add account
-            </Button>
+      {tab === 'connect' ? (
+        <div className="flex flex-col gap-5">
+          <div className="grid grid-cols-2 gap-2">
+            <StatTile icon={<Smartphone />} label="Connected" value={linkedCount} />
+            <StatTile icon={<MessageSquare />} label="Deliveries" value={data?.totals.delivered ?? 0} />
           </div>
-        }
-      >
-        {loading && !data ? (
-          <p className="py-8 text-center text-sm text-default-500">Loading accounts…</p>
-        ) : data?.accounts.length ? (
-          <div className="grid gap-4 md:grid-cols-2">
-            {data.accounts.map((account) => (
-              <div key={account.id} className="rounded-large border border-default-200 p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="font-medium">{account.label || 'WhatsApp account'}</p>
-                    <p className="text-sm text-default-500">
-                      {account.phoneNumber ? `+${account.phoneNumber}` : 'Not paired yet'}
-                    </p>
-                  </div>
-                  <Chip size="sm" color={statusColor[account.status] || 'default'} variant="flat">
-                    {account.status}
-                  </Chip>
-                </div>
 
-                {account.status === 'qr' && (
-                  <div className="mt-4 flex flex-col items-center gap-2 rounded-large bg-default-50 p-4 dark:bg-default-100/10">
-                    <div className="flex items-center gap-2 text-sm font-medium">
-                      <QrCode className="h-4 w-4" /> Scan with WhatsApp
-                    </div>
-                    {account.qrImage ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={account.qrImage} alt="WhatsApp pairing QR code" className="h-56 w-56 rounded-medium bg-white p-2" />
-                    ) : (
-                      <p className="text-xs text-default-500">Generating the pairing code…</p>
-                    )}
-                    <p className="text-center text-xs text-default-500">
-                      WhatsApp → Settings → Linked devices → Link a device.
-                    </p>
-                  </div>
-                )}
-                {account.status === 'connecting' && (
-                  <p className="mt-3 text-sm text-default-500">Preparing the session…</p>
-                )}
-                {account.status === 'connected' && (
-                  <p className="mt-3 flex items-center gap-1.5 text-sm text-success">
-                    <BadgeCheck className="h-4 w-4" /> Delivering advertisements
-                  </p>
-                )}
-                {account.lastError && account.status !== 'connected' && (
-                  <p className="mt-2 text-xs text-danger">{account.lastError}</p>
-                )}
-
-                <div className="mt-4 flex items-center justify-between border-t border-default-100 pt-3">
-                  <span className="text-xs text-default-500">{account.messagesSent} messages sent</span>
-                  {account.status !== 'disconnected' && (
-                    <Button
-                      size="sm"
-                      variant="light"
-                      color="danger"
-                      startContent={<Unplug className="h-4 w-4" />}
-                      onPress={() => void disconnect(account.id)}
-                    >
-                      Disconnect
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="rounded-large border border-dashed border-default-300 py-10 text-center">
-            <p className="text-sm text-default-500">No WhatsApp account connected yet.</p>
-            <Button size="sm" color="primary" className="mt-3" startContent={<Plus className="h-4 w-4" />} onPress={() => void addAccount()}>
-              Add your first account
-            </Button>
-          </div>
-        )}
-      </Panel>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Panel title="Request a withdrawal">
-          <form onSubmit={requestWithdrawal} className="flex flex-col gap-3">
-            <p className="text-sm text-default-500">
-              Available balance <span className="font-semibold text-foreground">{money(data?.totals.availableKobo ?? 0)}</span>
-              {data?.settings && ` · minimum ${money(data.settings.minimumWithdrawalKobo)}`}
+          {/* Linking: phone number first, then the two supported methods. */}
+          <section className="rounded-large border border-default-200 bg-content1 p-4">
+            <h2 className="text-[15px] font-semibold">Link a WhatsApp account</h2>
+            <p className="mt-0.5 text-xs text-default-500">
+              Enter the number on the phone you want to deliver from, then choose how to link it.
             </p>
             <Input
-              label="Amount (₦)"
+              className="mt-3"
+              label="WhatsApp number"
               labelPlacement="outside"
-              type="number"
-              min={1}
-              value={amount}
-              onValueChange={setAmount}
-              startContent={<Banknote className="h-4 w-4 text-default-400" />}
-              isRequired
+              placeholder="2348012345678"
+              inputMode="tel"
+              value={phone}
+              onValueChange={setPhone}
+              startContent={<Smartphone className="h-4 w-4 text-default-400" />}
+              description="Include the country code, without a leading zero."
             />
-            <Select
-              label="Payment method"
-              labelPlacement="outside"
-              selectedKeys={[method]}
-              onSelectionChange={(keys) => setMethod(String(Array.from(keys)[0] || 'bank_transfer'))}
-            >
-              <SelectItem key="bank_transfer">Bank transfer</SelectItem>
-              <SelectItem key="opay">OPay</SelectItem>
-              <SelectItem key="palmpay">PalmPay</SelectItem>
-              <SelectItem key="other">Other</SelectItem>
-            </Select>
-            <Input
-              label="Account details"
-              labelPlacement="outside"
-              placeholder="Bank name and account number, or wallet number"
-              value={destination}
-              onValueChange={setDestination}
-              isRequired
-            />
-            <Button type="submit" color="primary" isLoading={requesting} className="mt-1">
-              Request withdrawal
-            </Button>
-            <p className="text-xs text-default-400">
-              Every request is reviewed by an administrator. Earnings are credited only for confirmed deliveries.
-            </p>
-          </form>
-        </Panel>
-
-        <Panel title="Withdrawal history">
-          {data?.withdrawals.length ? (
-            <div className="flex flex-col divide-y divide-default-100">
-              {data.withdrawals.map((withdrawal) => (
-                <div key={withdrawal.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                  <div>
-                    <p className="text-sm font-medium">{money(withdrawal.amountKobo)}</p>
-                    <p className="text-xs text-default-500">
-                      {new Date(withdrawal.requestedAt).toLocaleDateString()} · {withdrawal.method.replace('_', ' ')}
-                    </p>
-                  </div>
-                  <Chip
-                    size="sm"
-                    variant="flat"
-                    color={
-                      withdrawal.status === 'paid'
-                        ? 'success'
-                        : withdrawal.status === 'rejected'
-                          ? 'danger'
-                          : withdrawal.status === 'approved'
-                            ? 'primary'
-                            : 'warning'
-                    }
-                  >
-                    {withdrawal.status}
-                  </Chip>
-                </div>
-              ))}
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <Button
+                color="primary"
+                isLoading={connecting && method === 'qr'}
+                isDisabled={connecting}
+                startContent={!(connecting && method === 'qr') ? <QrCode className="h-4 w-4" /> : undefined}
+                onPress={() => void startLink('qr')}
+              >
+                QR code
+              </Button>
+              <Button
+                variant="flat"
+                color="primary"
+                isLoading={connecting && method === 'pairing'}
+                isDisabled={connecting}
+                startContent={!(connecting && method === 'pairing') ? <KeyRound className="h-4 w-4" /> : undefined}
+                onPress={() => void startLink('pairing')}
+              >
+                Pairing code
+              </Button>
             </div>
-          ) : (
-            <p className="py-8 text-center text-sm text-default-500">No withdrawal requests yet.</p>
-          )}
-        </Panel>
-      </div>
+          </section>
 
-      <Panel title="Recent deliveries">
-        {data?.deliveries.length ? (
-          <div className="flex flex-col divide-y divide-default-100">
-            {data.deliveries.map((delivery, index) => (
-              <div key={`${delivery.title}-${index}`} className="flex flex-wrap items-center gap-3 py-3 first:pt-0 last:pb-0">
-                <p className="flex-1 truncate text-sm font-medium">{delivery.title}</p>
-                <span className="text-xs text-default-500">{delivery.phone}</span>
-                <span className="text-xs text-default-400">
-                  {delivery.deliveredAt || delivery.sentAt
-                    ? new Date(delivery.deliveredAt || delivery.sentAt || '').toLocaleString()
-                    : 'Queued'}
-                </span>
-                <Chip size="sm" variant="flat" color={delivery.status === 'delivered' ? 'success' : delivery.status === 'failed' ? 'danger' : 'warning'}>
-                  {delivery.status}
-                </Chip>
+          {/* The live linking panel for the account being paired. */}
+          {pending && (pending.status === 'qr' || pending.status === 'connecting') && (
+            <section className="rounded-large border border-primary/30 bg-primary/[0.04] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">
+                  {pending.method === 'pairing' ? 'Enter this code on the phone' : 'Scan this code'}
+                </h3>
+                <Chip size="sm" variant="flat" color="warning">Waiting</Chip>
               </div>
-            ))}
+
+              {pending.method === 'pairing' ? (
+                pending.pairingCode ? (
+                  <div className="mt-3 flex flex-col items-center gap-2">
+                    <p className="text-3xl font-semibold tracking-[0.35em] tabular-nums text-foreground">{pending.pairingCode}</p>
+                    <Button size="sm" variant="flat" startContent={<Copy className="h-3.5 w-3.5" />} onPress={() => void copyCode(pending.pairingCode || '')}>
+                      Copy code
+                    </Button>
+                    <ol className="mt-1 space-y-1 text-center text-xs text-default-500">
+                      <li>1. Open WhatsApp on that number.</li>
+                      <li>2. Linked devices → Link with phone number.</li>
+                      <li>3. Type the code shown above.</li>
+                    </ol>
+                  </div>
+                ) : (
+                  <p className="mt-3 text-center text-xs text-default-500">Requesting a pairing code from WhatsApp…</p>
+                )
+              ) : pending.qrImage ? (
+                <div className="mt-3 flex flex-col items-center gap-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={pending.qrImage} alt="WhatsApp pairing QR code" className="h-52 w-52 rounded-medium bg-white p-2" />
+                  <p className="text-center text-xs text-default-500">
+                    WhatsApp → Settings → Linked devices → Link a device.
+                  </p>
+                </div>
+              ) : (
+                <p className="mt-3 text-center text-xs text-default-500">Generating the QR code…</p>
+              )}
+            </section>
+          )}
+
+          <Section title="Linked accounts" description={accounts.length ? undefined : 'No accounts yet'}>
+            {accounts.length ? (
+              <div className="rounded-large border border-default-200 bg-content1 px-4">
+                {accounts.map((account) => (
+                  <ListRow
+                    key={account.id}
+                    title={
+                      <>
+                        <span className="truncate text-sm font-medium">{account.label || 'WhatsApp account'}</span>
+                        <Chip size="sm" color={statusColor[account.status] || 'default'} variant="flat">
+                          {account.status === 'qr' ? 'linking' : account.status}
+                        </Chip>
+                      </>
+                    }
+                    subtitle={account.phoneNumber ? `+${account.phoneNumber}` : pending?.id === account.id ? 'Waiting for the code' : 'Not paired yet'}
+                    meta={
+                      <>
+                        <span>{account.messagesSent} messages sent</span>
+                        {account.lastConnectedAt && <span>Linked {new Date(account.lastConnectedAt).toLocaleDateString()}</span>}
+                      </>
+                    }
+                    trailing={
+                      account.status === 'connected' ? (
+                        <BadgeCheck className="h-5 w-5 text-success" aria-label="Connected" />
+                      ) : (
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="light"
+                          color="danger"
+                          aria-label="Disconnect account"
+                          onPress={() => setDisconnectTarget(account)}
+                        >
+                          <Unplug className="h-4 w-4" />
+                        </Button>
+                      )
+                    }
+                  />
+                ))}
+              </div>
+            ) : (
+              <EmptyState
+                icon={<Smartphone />}
+                title="No WhatsApp account linked"
+                description="Enter a number above and choose QR code or pairing code to start delivering."
+              />
+            )}
+          </Section>
+
+          {accounts.some((account) => account.lastError && account.status === 'error') && (
+            <div className="rounded-large border border-danger-200 bg-danger-50 px-4 py-3 text-xs text-danger-700 dark:border-danger-900/60 dark:bg-danger-950/30 dark:text-danger-300">
+              {accounts.find((account) => account.lastError && account.status === 'error')?.lastError}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-5">
+          <div className="grid grid-cols-2 gap-2">
+            <StatTile icon={<CircleDollarSign />} label="Total earned" value={money(data?.totals.earnedKobo ?? 0)} tone="success" />
+            <StatTile icon={<Wallet />} label="Available" value={money(data?.totals.availableKobo ?? 0)} tone="primary" />
+            <StatTile icon={<Banknote />} label="Withdrawn" value={money(data?.totals.committedKobo ?? 0)} />
+            <StatTile icon={<MessageSquare />} label="Confirmed" value={data?.totals.delivered ?? 0} note={`${money(data?.settings?.rewardPerMessageKobo ?? 10000)} per delivery`} />
           </div>
-        ) : (
-          <p className="py-8 text-center text-sm text-default-500">
-            No deliveries yet. Approved advertisements are assigned automatically once an account is connected.
-          </p>
-        )}
-      </Panel>
+
+          <section className="rounded-large border border-default-200 bg-content1 p-4">
+            <h2 className="flex items-center gap-2 text-[15px] font-semibold">
+              <ArrowDownToLine className="h-4 w-4 text-primary" /> Request a withdrawal
+            </h2>
+            <form onSubmit={requestWithdrawal} className="mt-3 flex flex-col gap-3">
+              <p className="text-xs text-default-500">
+                Available <span className="font-semibold text-foreground">{money(data?.totals.availableKobo ?? 0)}</span>
+                {data?.settings && ` · minimum ${money(data.settings.minimumWithdrawalKobo)}`}
+              </p>
+              <Input
+                label="Amount (₦)"
+                labelPlacement="outside"
+                type="number"
+                min={1}
+                inputMode="numeric"
+                value={amount}
+                onValueChange={setAmount}
+                startContent={<Banknote className="h-4 w-4 text-default-400" />}
+                isRequired
+              />
+              <Select
+                label="Payment method"
+                labelPlacement="outside"
+                selectedKeys={[withdrawMethod]}
+                onSelectionChange={(keys) => setWithdrawMethod(String(Array.from(keys)[0] || 'bank_transfer'))}
+              >
+                <SelectItem key="bank_transfer">Bank transfer</SelectItem>
+                <SelectItem key="opay">OPay</SelectItem>
+                <SelectItem key="palmpay">PalmPay</SelectItem>
+                <SelectItem key="other">Other</SelectItem>
+              </Select>
+              <Input
+                label="Account details"
+                labelPlacement="outside"
+                placeholder="Bank name and account number, or wallet number"
+                value={destination}
+                onValueChange={setDestination}
+                isRequired
+              />
+              <Button type="submit" color="primary" isLoading={requesting}>
+                Request withdrawal
+              </Button>
+              <p className="text-[11px] text-default-400">
+                An administrator reviews every request. Earnings are credited only for confirmed deliveries.
+              </p>
+            </form>
+          </section>
+
+          <Section title="Withdrawal history">
+            {data?.withdrawals.length ? (
+              <div className="rounded-large border border-default-200 bg-content1 px-4">
+                {data.withdrawals.map((withdrawal) => (
+                  <ListRow
+                    key={withdrawal.id}
+                    title={<span className="text-sm font-medium">{money(withdrawal.amountKobo)}</span>}
+                    subtitle={`${new Date(withdrawal.requestedAt).toLocaleDateString()} · ${withdrawal.method.replace('_', ' ')}`}
+                    trailing={
+                      <Chip
+                        size="sm"
+                        variant="flat"
+                        color={
+                          withdrawal.status === 'paid'
+                            ? 'success'
+                            : withdrawal.status === 'rejected'
+                              ? 'danger'
+                              : withdrawal.status === 'approved'
+                                ? 'primary'
+                                : 'warning'
+                        }
+                      >
+                        {withdrawal.status}
+                      </Chip>
+                    }
+                  />
+                ))}
+              </div>
+            ) : (
+              <EmptyState title="No withdrawal requests yet" description="Requested payouts and their status appear here." />
+            )}
+          </Section>
+
+          <Section title="Recent deliveries">
+            {data?.deliveries.length ? (
+              <div className="rounded-large border border-default-200 bg-content1 px-4">
+                {data.deliveries.map((delivery, index) => (
+                  <ListRow
+                    key={`${delivery.title}-${index}`}
+                    title={<span className="truncate text-sm font-medium">{delivery.title}</span>}
+                    subtitle={delivery.phone}
+                    meta={
+                      <span>
+                        {delivery.deliveredAt || delivery.sentAt
+                          ? new Date(delivery.deliveredAt || delivery.sentAt || '').toLocaleString()
+                          : 'Queued'}
+                      </span>
+                    }
+                    trailing={
+                      <Chip size="sm" variant="flat" color={delivery.status === 'delivered' ? 'success' : delivery.status === 'failed' ? 'danger' : 'warning'}>
+                        {delivery.status}
+                      </Chip>
+                    }
+                  />
+                ))}
+              </div>
+            ) : (
+              <EmptyState
+                title="No deliveries yet"
+                description="Approved advertisements are assigned automatically once an account is connected."
+              />
+            )}
+          </Section>
+        </div>
+      )}
+
+      <Modal isOpen={Boolean(disconnectTarget)} onOpenChange={(open) => !open && setDisconnectTarget(null)} size="sm" placement="center">
+        <ModalContent>
+          {(close) => (
+            <>
+              <ModalHeader className="text-base">Disconnect this account?</ModalHeader>
+              <ModalBody>
+                <p className="text-sm text-default-500">
+                  {disconnectTarget?.label || 'This WhatsApp account'} stops receiving delivery assignments immediately. You can link it again later.
+                </p>
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="light" onPress={close}>Cancel</Button>
+                <Button color="danger" onPress={() => void disconnect()}>Disconnect</Button>
+              </ModalFooter>
+            </>
+          )}
+        </ModalContent>
+      </Modal>
     </div>
   );
 }
