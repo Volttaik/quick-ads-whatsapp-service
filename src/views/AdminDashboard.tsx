@@ -89,6 +89,8 @@ type Overview = {
     sent: number;
     failed: number;
     rewardKobo: number;
+    affiliateKobo: number;
+    affiliateOrders: number;
     openWithdrawals: number;
     advertisements: number;
     pendingAdvertisements: number;
@@ -99,6 +101,15 @@ type Overview = {
     minimumWithdrawalKobo: number;
     messagingPaused: boolean;
     batchSize: number;
+    affiliateRateBps: number;
+    dispatchGroups: number;
+  };
+  affiliates: {
+    commissionKobo: number;
+    heldKobo: number;
+    orders: number;
+    workers: number;
+    top: { id: string; name: string; code: string; buyers: number; earnedKobo: number }[];
   };
   workers: Worker[];
   withdrawals: Withdrawal[];
@@ -536,6 +547,33 @@ export default function AdminDashboard() {
               { key: 'rejected', label: 'Rejected' },
             ]}
           />
+
+          <section className="rounded-large border border-default-200 bg-content1 p-4">
+            <h2 className="text-[15px] font-semibold">Affiliate commissions</h2>
+            <p className="mt-0.5 text-xs text-default-500">
+              {data?.affiliates.orders ?? 0} paid referral{(data?.affiliates.orders ?? 0) === 1 ? '' : 's'} across{' '}
+              {data?.affiliates.workers ?? 0} worker{(data?.affiliates.workers ?? 0) === 1 ? '' : 's'} ·{' '}
+              {money(data?.affiliates.commissionKobo ?? 0)} released ·{' '}
+              {money(data?.affiliates.heldKobo ?? 0)} on hold until delivery
+            </p>
+            {data?.affiliates.top.length ? (
+              <div className="mt-2 border-t border-default-100 pt-1 dark:border-default-50">
+                {data.affiliates.top.map((affiliate) => (
+                  <ListRow
+                    key={affiliate.id}
+                    title={<span className="truncate text-sm font-medium">{affiliate.name}</span>}
+                    subtitle={`${affiliate.buyers} buyer${affiliate.buyers === 1 ? '' : 's'}${affiliate.code ? ` · ${affiliate.code}` : ''}`}
+                    trailing={<span className="text-sm font-semibold text-success">{money(affiliate.earnedKobo)}</span>}
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-default-400">
+                No referral commissions yet. Workers share their link from the Affiliates tab.
+              </p>
+            )}
+          </section>
+
           <div className="rounded-large border border-default-200 bg-content1 px-4">
             {withdrawals.length ? (
               withdrawals.map((withdrawal) => (
@@ -722,6 +760,26 @@ export default function AdminDashboard() {
                 type="number"
                 defaultValue={String((data?.settings.minimumWithdrawalKobo ?? 50000) / 100)}
                 onBlur={(event) => void call('/api/admin/settings', 'PATCH', { minimumWithdrawal: Number(event.target.value) }, 'Withdrawal minimum updated.')}
+              />
+              <Input
+                label="Affiliate commission (%)"
+                labelPlacement="outside"
+                type="number"
+                min={0}
+                max={100}
+                defaultValue={String((data?.settings.affiliateRateBps ?? 5000) / 100)}
+                onBlur={(event) => void call('/api/admin/settings', 'PATCH', { affiliateRate: Number(event.target.value) }, 'Affiliate rate updated.')}
+                description="Share of a referred customer's ad spend."
+              />
+              <Input
+                label="Dispatch groups"
+                labelPlacement="outside"
+                type="number"
+                min={1}
+                max={5}
+                defaultValue={String(data?.settings.dispatchGroups ?? 2)}
+                onBlur={(event) => void call('/api/admin/settings', 'PATCH', { dispatchGroups: Number(event.target.value) }, 'Dispatch groups updated.')}
+                description="Cohorts that work separate waiting ads in parallel."
               />
             </div>
           </section>

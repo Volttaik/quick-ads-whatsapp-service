@@ -51,5 +51,7 @@ export async function settings() {
     paused: Number(row?.messaging_paused) === 1,
     batchSize: Number(row?.batch_size) || 25,
     maxAttempts: Number(row?.max_attempts) || 3,
+    // Cohorts the fleet is split into so several advertisements move at once.
+    dispatchGroups: Math.min(5, Math.max(1, Number(row?.dispatch_groups) || 1)),
   };
 }

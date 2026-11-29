@@ -4,6 +4,7 @@ import { ApiError } from '@/lib/api';
 import { all, isoNow, newId, one, run } from '@/lib/db/client';
 import { hashPassword, normalizeEmail } from '@/lib/auth/session';
 import { getPlatformSettings } from '@/lib/db/platform-settings';
+import { ensureReferralCode } from '@/lib/db/affiliates';
 
 /**
  * WhatsApp service workers and their money.
@@ -27,6 +28,8 @@ export type WorkerAccount = {
   lastConnectedAt: string | null;
   lastError: string;
   messagesSent: number;
+  /** Dispatch cohort assigned by the delivery runtime (1-based, 0 = pending). */
+  group: number;
   createdAt: string;
 };
 
@@ -43,6 +46,7 @@ type AccountRow = {
   last_connected_at: string | null;
   last_error: string;
   messages_sent: number;
+  dispatch_group: number;
   created_at: string;
 };
 
@@ -59,6 +63,7 @@ export function serializeAccount(row: AccountRow, includeQr = false): WorkerAcco
     lastConnectedAt: row.last_connected_at,
     lastError: row.last_error,
     messagesSent: Number(row.messages_sent) || 0,
+    group: Number(row.dispatch_group) || 0,
     createdAt: row.created_at,
   };
 }
@@ -144,6 +149,8 @@ export type WorkerTotals = {
   earnedKobo: number;
   committedKobo: number;
   availableKobo: number;
+  /** Commission earned from customers this worker introduced. */
+  affiliateKobo: number;
 };
 
 export async function workerTotals(workerId: string): Promise<WorkerTotals> {
@@ -161,24 +168,28 @@ export async function workerTotals(workerId: string): Promise<WorkerTotals> {
        FROM delivery_messages WHERE worker_id = ? AND channel = 'whatsapp'`,
       [workerId],
     ),
-    one<{ earned: number; committed: number }>(
+    one<{ earned: number; committed: number; affiliate: number }>(
       `SELECT
          COALESCE((SELECT SUM(amount_kobo) FROM worker_ledger WHERE worker_id = ?), 0) AS earned,
          COALESCE((SELECT SUM(amount_kobo) FROM withdrawals
-                    WHERE worker_id = ? AND status IN ('requested','approved','paid')), 0) AS committed`,
-      [workerId, workerId],
+                    WHERE worker_id = ? AND status IN ('requested','approved','paid')), 0) AS committed,
+         COALESCE((SELECT SUM(commission_kobo) FROM affiliate_commissions
+                    WHERE worker_id = ? AND status = 'available'), 0) AS affiliate`,
+      [workerId, workerId, workerId],
     ),
   ]);
   const earned = Number(money?.earned) || 0;
+  const affiliate = Number(money?.affiliate) || 0;
   const committed = Number(money?.committed) || 0;
   return {
     accounts: Number(accounts?.total) || 0,
     connectedAccounts: Number(accounts?.connected) || 0,
     messagesSent: Number(delivery?.sent) || 0,
     delivered: Number(delivery?.delivered) || 0,
-    earnedKobo: earned,
+    earnedKobo: earned + affiliate,
     committedKobo: committed,
-    availableKobo: Math.max(0, earned - committed),
+    availableKobo: Math.max(0, earned + affiliate - committed),
+    affiliateKobo: affiliate,
   };
 }
 
@@ -289,6 +300,8 @@ export async function createWorker(input: {
      VALUES (?, ?, ?, ?, 'worker', ?, ?)`,
     [id, email, await hashPassword(password), name, now, now],
   );
+  // Every worker can invite customers and earn a share of their ad spend.
+  await ensureReferralCode(id);
   return { id, name, email };
 }
 
@@ -329,7 +342,9 @@ export async function listWorkers(): Promise<WorkerRecord[]> {
          WHERE a.worker_id = u.id AND a.status = 'connected') AS connected,
        (SELECT COUNT(*) FROM delivery_messages d
          WHERE d.worker_id = u.id AND d.status = 'delivered' AND d.verified_at IS NOT NULL) AS delivered,
-       COALESCE((SELECT SUM(l.amount_kobo) FROM worker_ledger l WHERE l.worker_id = u.id), 0) AS earned,
+       COALESCE((SELECT SUM(l.amount_kobo) FROM worker_ledger l WHERE l.worker_id = u.id), 0)
+         + COALESCE((SELECT SUM(c.commission_kobo) FROM affiliate_commissions c
+                      WHERE c.worker_id = u.id AND c.status = 'available'), 0) AS earned,
        COALESCE((SELECT SUM(w.amount_kobo) FROM withdrawals w
                   WHERE w.worker_id = u.id AND w.status IN ('requested','approved','paid')), 0) AS committed,
        COALESCE((SELECT SUM(CASE WHEN w.status = 'requested' THEN 1 ELSE 0 END)
@@ -459,6 +474,8 @@ export async function platformCounts() {
     sent: number;
     failed: number;
     rewards: number;
+    affiliates: number;
+    affiliate_orders: number;
     withdrawals_open: number;
     ads_total: number;
     ads_pending: number;
@@ -471,6 +488,8 @@ export async function platformCounts() {
       (SELECT COUNT(*) FROM delivery_messages WHERE channel = 'whatsapp' AND status IN ('submitted','accepted','delivered')) AS sent,
       (SELECT COUNT(*) FROM delivery_messages WHERE channel = 'whatsapp' AND status IN ('failed','rejected')) AS failed,
       COALESCE((SELECT SUM(amount_kobo) FROM worker_ledger), 0) AS rewards,
+      COALESCE((SELECT SUM(commission_kobo) FROM affiliate_commissions WHERE status = 'available'), 0) AS affiliates,
+      (SELECT COUNT(*) FROM affiliate_commissions) AS affiliate_orders,
       (SELECT COUNT(*) FROM withdrawals WHERE status IN ('requested','approved')) AS withdrawals_open,
       (SELECT COUNT(*) FROM advertisements WHERE archived_at IS NULL) AS ads_total,
       (SELECT COUNT(*) FROM advertisement_submissions WHERE status = 'pending') AS ads_pending`,
@@ -483,6 +502,8 @@ export async function platformCounts() {
     sent: Number(row?.sent) || 0,
     failed: Number(row?.failed) || 0,
     rewardKobo: Number(row?.rewards) || 0,
+    affiliateKobo: Number(row?.affiliates) || 0,
+    affiliateOrders: Number(row?.affiliate_orders) || 0,
     openWithdrawals: Number(row?.withdrawals_open) || 0,
     advertisements: Number(row?.ads_total) || 0,
     pendingAdvertisements: Number(row?.ads_pending) || 0,

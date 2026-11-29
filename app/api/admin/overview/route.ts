@@ -9,6 +9,7 @@ import {
   platformCounts,
 } from '@/lib/db/workers';
 import { audienceCounts } from '@/lib/db/whatsapp-audience';
+import { platformAffiliateSummary } from '@/lib/db/affiliates';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -17,7 +18,7 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   try {
     await requireAdmin();
-    const [counts, settings, workers, withdrawals, queue, audience, ads, failed, accounts] =
+    const [counts, settings, workers, withdrawals, queue, audience, ads, failed, accounts, affiliates] =
       await Promise.all([
         platformCounts(),
         getPlatformSettings(),
@@ -83,6 +84,7 @@ export async function GET() {
             WHERE w.status <> 'disconnected'
             ORDER BY w.created_at DESC LIMIT 100`,
         ),
+        platformAffiliateSummary(),
       ]);
 
     return json({
@@ -92,6 +94,7 @@ export async function GET() {
       withdrawals,
       queue,
       audience,
+      affiliates,
       ads: ads.map((row) => ({
         id: row.id,
         title: row.title,

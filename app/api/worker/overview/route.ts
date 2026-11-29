@@ -10,6 +10,7 @@ import {
   workerTotals,
 } from '@/lib/db/workers';
 import { maskPhone } from '@/lib/phone';
+import { affiliateSummary } from '@/lib/db/affiliates';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -22,15 +23,16 @@ export async function GET(_request: NextRequest) {
       // An administrator viewing the worker area has no worker ledger.
       return json({
         worker: { id: user.id, name: user.name, email: user.email, role: user.role },
-        totals: { accounts: 0, connectedAccounts: 0, messagesSent: 0, delivered: 0, earnedKobo: 0, committedKobo: 0, availableKobo: 0 },
+        totals: { accounts: 0, connectedAccounts: 0, messagesSent: 0, delivered: 0, earnedKobo: 0, committedKobo: 0, availableKobo: 0, affiliateKobo: 0 },
         accounts: [],
         withdrawals: [],
         deliveries: [],
+        affiliate: null,
         settings: null,
       });
     }
 
-    const [totals, accounts, withdrawals, settings, deliveries] = await Promise.all([
+    const [totals, accounts, withdrawals, settings, deliveries, affiliate] = await Promise.all([
       workerTotals(user.id),
       listWorkerAccounts(user.id),
       listWorkerWithdrawals(user.id),
@@ -48,6 +50,7 @@ export async function GET(_request: NextRequest) {
           ORDER BY d.created_at DESC LIMIT 25`,
         [user.id],
       ),
+      affiliateSummary(user.id),
     ]);
 
     const accountsWithQr = await Promise.all(
@@ -66,6 +69,7 @@ export async function GET(_request: NextRequest) {
       totals,
       accounts: accountsWithQr,
       withdrawals,
+      affiliate,
       settings: {
         dailyMessageMode: settings.dailyMessageMode,
         rewardPerMessageKobo: settings.rewardPerMessageKobo,

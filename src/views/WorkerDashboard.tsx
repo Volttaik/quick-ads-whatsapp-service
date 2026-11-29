@@ -8,13 +8,16 @@ import {
   BadgeCheck,
   Banknote,
   CircleDollarSign,
+  Clock,
   Copy,
   KeyRound,
   MessageSquare,
   QrCode,
   RefreshCw,
+  Share2,
   Smartphone,
   Unplug,
+  Users,
   Wallet,
 } from 'lucide-react';
 import { EmptyState, ListRow, Section, Segmented, StatTile } from '@/components/ui';
@@ -31,6 +34,28 @@ type Account = {
   lastConnectedAt: string | null;
   lastError: string;
   messagesSent: number;
+  group?: number;
+};
+
+type Commission = {
+  id: string;
+  orderAmountKobo: number;
+  commissionKobo: number;
+  customerName: string;
+  createdAt: string;
+  status: 'held' | 'available' | 'reversed';
+};
+
+type Affiliate = {
+  code: string;
+  link: string;
+  message: string;
+  rateBps: number;
+  invited: number;
+  buyers: number;
+  earnedKobo: number;
+  heldKobo: number;
+  commissions: Commission[];
 };
 
 type Withdrawal = {
@@ -61,10 +86,12 @@ type Overview = {
     earnedKobo: number;
     committedKobo: number;
     availableKobo: number;
+    affiliateKobo: number;
   };
   accounts: Account[];
   withdrawals: Withdrawal[];
   deliveries: Delivery[];
+  affiliate: Affiliate | null;
   settings: null | {
     dailyMessageMode: 1 | 2;
     rewardPerMessageKobo: number;
@@ -83,7 +110,7 @@ const statusColor: Record<string, 'success' | 'warning' | 'danger' | 'default'> 
 
 const money = (kobo: number) => formatNaira(Math.round(kobo || 0) / 100);
 
-type Tab = 'connect' | 'earnings';
+type Tab = 'connect' | 'earnings' | 'affiliates';
 
 export default function WorkerDashboard() {
   const [data, setData] = useState<Overview | null>(null);
@@ -199,6 +226,15 @@ export default function WorkerDashboard() {
     }
   };
 
+  const copyText = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success(`${label} copied.`);
+    } catch {
+      toast.error('Copy it manually.');
+    }
+  };
+
   const accounts = data?.accounts ?? [];
   const linkedCount = accounts.filter((account) => account.status === 'connected').length;
   const pending = useMemo(() => accounts.find((account) => account.id === pendingId) || accounts.find((account) => account.status === 'qr' || account.status === 'connecting'), [accounts, pendingId]);
@@ -233,6 +269,7 @@ export default function WorkerDashboard() {
         items={[
           { key: 'connect', label: 'WhatsApp' },
           { key: 'earnings', label: 'Earnings' },
+          { key: 'affiliates', label: 'Affiliates' },
         ]}
       />
 
@@ -341,6 +378,7 @@ export default function WorkerDashboard() {
                     meta={
                       <>
                         <span>{account.messagesSent} messages sent</span>
+                        {account.group ? <span>Group {account.group}</span> : null}
                         {account.lastConnectedAt && <span>Linked {new Date(account.lastConnectedAt).toLocaleDateString()}</span>}
                       </>
                     }
@@ -378,7 +416,7 @@ export default function WorkerDashboard() {
             </div>
           )}
         </div>
-      ) : (
+      ) : tab === 'earnings' ? (
         <div className="flex flex-col gap-5">
           <div className="grid grid-cols-2 gap-2">
             <StatTile icon={<CircleDollarSign />} label="Total earned" value={money(data?.totals.earnedKobo ?? 0)} tone="success" />
@@ -495,6 +533,100 @@ export default function WorkerDashboard() {
               <EmptyState
                 title="No deliveries yet"
                 description="Approved advertisements are assigned automatically once an account is connected."
+              />
+            )}
+          </Section>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-5">
+          <div className="grid grid-cols-2 gap-2">
+            <StatTile icon={<Users />} label="Invited" value={data?.affiliate?.invited ?? 0} />
+            <StatTile icon={<BadgeCheck />} label="Buyers" value={data?.affiliate?.buyers ?? 0} tone="primary" />
+            <StatTile icon={<CircleDollarSign />} label="Commission" value={money(data?.affiliate?.earnedKobo ?? 0)} tone="success" />
+            <StatTile icon={<Clock />} label="On hold" value={money(data?.affiliate?.heldKobo ?? 0)} tone="warning" />
+          </div>
+
+          <section className="rounded-large border border-default-200 bg-content1 p-4">
+            <h2 className="flex items-center gap-2 text-[15px] font-semibold">
+              <Share2 className="h-4 w-4 text-primary" /> Your affiliate message
+            </h2>
+            <p className="mt-1 text-xs text-default-500">
+              Share this with anyone who needs advertising. Every customer who joins with your link and pays for an
+              advertisement earns you {Math.round((data?.affiliate?.rateBps ?? 5000) / 100)}% of what they spend, for
+              as long as they keep advertising.
+            </p>
+            <div className="mt-3 flex items-center gap-2 rounded-medium border border-default-200 bg-default-50 px-3 py-2 dark:bg-default-100/40">
+              <span className="min-w-0 flex-1 truncate text-xs text-default-600">{data?.affiliate?.link ?? '—'}</span>
+              <Button
+                size="sm"
+                variant="flat"
+                startContent={<Copy className="h-3.5 w-3.5" />}
+                onPress={() => void copyText(data?.affiliate?.link ?? '', 'Link')}
+              >
+                Copy
+              </Button>
+            </div>
+            <p className="mt-3 whitespace-pre-line rounded-medium border border-default-200 bg-default-50 px-3 py-2 text-sm leading-relaxed dark:bg-default-100/40">
+              {data?.affiliate?.message ?? ''}
+            </p>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <Button
+                variant="flat"
+                startContent={<Copy className="h-4 w-4" />}
+                onPress={() => void copyText(data?.affiliate?.message ?? '', 'Message')}
+              >
+                Copy message
+              </Button>
+              <Button
+                as="a"
+                color="primary"
+                href={`https://wa.me/?text=${encodeURIComponent(data?.affiliate?.message ?? '')}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                startContent={<MessageSquare className="h-4 w-4" />}
+              >
+                Share
+              </Button>
+            </div>
+            <p className="mt-3 text-[11px] text-default-400">
+              Your code is <span className="font-semibold text-default-500">{data?.affiliate?.code ?? '—'}</span>. A
+              commission is recorded when the customer&apos;s payment is verified and stays on hold until their campaign
+              actually starts delivering, then it becomes withdrawable.
+            </p>
+          </section>
+
+          <Section title="Commissions" description={data?.affiliate?.commissions.length ? undefined : 'No commissions yet'}>
+            {data?.affiliate?.commissions.length ? (
+              <div className="rounded-large border border-default-200 bg-content1 px-4">
+                {data.affiliate.commissions.map((commission) => (
+                  <ListRow
+                    key={commission.id}
+                    title={<span className="truncate text-sm font-medium">{commission.customerName}</span>}
+                    subtitle={new Date(commission.createdAt).toLocaleDateString()}
+                    meta={<span>Ad spend {money(commission.orderAmountKobo)}</span>}
+                    trailing={
+                      commission.status === 'held' ? (
+                        <Chip size="sm" variant="flat" color="warning">
+                          on hold
+                        </Chip>
+                      ) : (
+                        <span
+                          className={`text-sm font-semibold ${
+                            commission.status === 'reversed' ? 'text-default-400 line-through' : 'text-success'
+                          }`}
+                        >
+                          +{money(commission.commissionKobo)}
+                        </span>
+                      )
+                    }
+                  />
+                ))}
+              </div>
+            ) : (
+              <EmptyState
+                icon={<Users />}
+                title="No commissions yet"
+                description="Share your affiliate message. Your first commission appears here after someone you invited pays for an advertisement."
               />
             )}
           </Section>

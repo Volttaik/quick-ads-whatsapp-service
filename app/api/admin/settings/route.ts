@@ -14,6 +14,9 @@ const schema = z.object({
   minimumWithdrawal: z.coerce.number().min(0).max(10_000_000).optional(),
   messagingPaused: z.boolean().optional(),
   batchSize: z.coerce.number().int().min(1).max(200).optional(),
+  /** Percentage of a referred customer's ad spend paid to the worker. */
+  affiliateRate: z.coerce.number().min(0).max(100).optional(),
+  dispatchGroups: z.coerce.number().int().min(1).max(5).optional(),
 });
 
 export async function GET() {
@@ -43,6 +46,10 @@ export async function PATCH(request: NextRequest) {
         : {}),
       ...(input.messagingPaused !== undefined ? { messagingPaused: input.messagingPaused } : {}),
       ...(input.batchSize !== undefined ? { batchSize: input.batchSize } : {}),
+      ...(input.affiliateRate !== undefined
+        ? { affiliateRateBps: Math.round(input.affiliateRate * 100) }
+        : {}),
+      ...(input.dispatchGroups !== undefined ? { dispatchGroups: input.dispatchGroups } : {}),
     });
     return json({ settings });
   } catch (error) {

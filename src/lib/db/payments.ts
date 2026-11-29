@@ -21,6 +21,7 @@ import {
 } from '@/lib/payments/paystack';
 import { campaignEnd, recordCampaignEvent } from '@/lib/db/campaigns';
 import { reconcileCampaigns } from '@/lib/db/submissions';
+import { creditAffiliateCommission } from '@/lib/db/affiliates';
 
 export type PaymentStatus = 'pending' | 'successful' | 'failed' | 'abandoned';
 
@@ -487,6 +488,16 @@ export async function verifyPayment(reference: string, ownerId?: string) {
   );
   const window = await ensureCampaignWindow(order, now);
   await ensureQueued(order.advertisement_id, order.owner_id, now);
+  // The worker who introduced this advertiser earns their share of the paid
+  // package. Idempotent per order, so a replayed callback cannot pay twice.
+  await creditAffiliateCommission({
+    orderId: order.id,
+    customerId: order.owner_id,
+    advertisementId: order.advertisement_id,
+    amountKobo: Number(order.amount_kobo) || 0,
+  }).catch((error) => {
+    console.error('[quick-ads] affiliate commission failed', error);
+  });
 
   // Queue the campaign immediately so the Baileys runtime can start as soon as
   // a worker account is connected. A failure here never affects the payment —

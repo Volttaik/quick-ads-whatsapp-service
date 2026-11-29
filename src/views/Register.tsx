@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { z } from 'zod';
@@ -24,6 +24,14 @@ export default function Register() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // A worker's affiliate link carries ?ref=<code>. Read it from the URL so the
+  // referral survives the browser's client-side navigation.
+  const [referral, setReferral] = useState('');
+
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get('ref') || '';
+    if (/^[a-z0-9-]{4,32}$/i.test(code)) setReferral(code.toLowerCase());
+  }, []);
 
   const update = (key: keyof Form, value: string | boolean) => {
     setForm((current) => ({ ...current, [key]: value }) as Form);
@@ -46,7 +54,7 @@ export default function Register() {
       const response = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(parsed.data),
+        body: JSON.stringify(referral ? { ...parsed.data, ref: referral } : parsed.data),
       });
       const data = (await response.json()) as { error?: string; fields?: Record<string, string> };
       if (!response.ok) {

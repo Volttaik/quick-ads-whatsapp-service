@@ -154,11 +154,135 @@ async function handleInbound(session, message) {
 
 async function connectedAccounts() {
   return all(
-    `SELECT w.id, w.worker_id, w.status, w.label, w.pairing_phone, w.pairing_method, w.pairing_code
+    `SELECT w.id, w.worker_id, w.status, w.label, w.pairing_phone, w.pairing_method,
+            w.pairing_code, w.dispatch_group
        FROM whatsapp_accounts w JOIN users u ON u.id = w.worker_id
       WHERE w.status <> 'disconnected' AND u.suspended_at IS NULL
-      ORDER BY w.created_at ASC`,
+      ORDER BY w.created_at ASC, w.id ASC`,
   );
+}
+
+/**
+ * Divides the connected fleet into cohorts. The assignment is stable for a
+ * given fleet size and is written back so the dashboards show each account's
+ * group. Cohorts are what make several waiting advertisements progress at the
+ * same time instead of one campaign consuming every account.
+ */
+async function assignGroups(accounts, groups) {
+  const size = Math.min(5, Math.max(1, Number(groups) || 1));
+  for (let index = 0; index < accounts.length; index += 1) {
+    const group = (index % size) + 1;
+    if (Number(accounts[index].dispatch_group) === group) continue;
+    accounts[index].dispatch_group = group;
+    await run('UPDATE whatsapp_accounts SET dispatch_group = ?, updated_at = ? WHERE id = ?', [
+      group,
+      isoNow(),
+      accounts[index].id,
+    ]).catch(() => undefined);
+  }
+}
+
+/**
+ * A cohort owns one advertisement until that advertisement has nothing left to
+ * send. The assignment is stored, not recomputed from queue order every tick,
+ * so a cohort cannot drift onto another campaign mid-cycle just because a
+ * busier advertisement finished first. Only an advertisement with no queued or
+ * in-flight messages releases its cohort, and that cohort then picks up the next
+ * waiting advertisement — in order, one campaign at a time.
+ */
+async function syncDispatchAssignments(groups) {
+  const cohortCount = Math.min(5, Math.max(1, Number(groups) || 1));
+  const ads = await all(
+    `SELECT d.advertisement_id AS id
+       FROM delivery_messages d
+       JOIN advertisements a ON a.id = d.advertisement_id
+      WHERE d.channel = 'whatsapp' AND d.status IN ('queued','submitting')
+        AND a.paused_at IS NULL AND a.archived_at IS NULL
+        AND EXISTS (
+          SELECT 1 FROM advertisement_orders o
+           WHERE o.advertisement_id = d.advertisement_id
+             AND o.status = 'successful' AND o.campaign_status = 'active'
+        )
+      GROUP BY d.advertisement_id
+      ORDER BY MIN(d.created_at) ASC`,
+  );
+  const withWork = new Set(ads.map((row) => row.id));
+
+  const stored = await all('SELECT cohort, advertisement_id FROM dispatch_assignments');
+  const taken = new Set();
+  /** cohort -> advertisement id, for the cohorts that own a campaign right now */
+  const laneByCohort = new Map();
+
+  for (const row of stored) {
+    const cohort = Number(row.cohort) || 0;
+    const adId = String(row.advertisement_id || '');
+    const usable =
+      cohort >= 1 && cohort <= cohortCount && withWork.has(adId) && !taken.has(adId);
+    if (!usable) {
+      // The campaign finished (or the fleet shrank): free the cohort, never
+      // hand it a different advertisement it has already been sending for.
+      await run('DELETE FROM dispatch_assignments WHERE cohort = ?', [cohort]).catch(() => undefined);
+      continue;
+    }
+    taken.add(adId);
+    laneByCohort.set(cohort, adId);
+  }
+
+  const free = [];
+  for (let cohort = 1; cohort <= cohortCount; cohort += 1) {
+    if (!laneByCohort.has(cohort)) free.push(cohort);
+  }
+  for (const ad of ads) {
+    if (!free.length) break;
+    if (taken.has(ad.id)) continue;
+    const cohort = free.shift();
+    await run(
+      `INSERT INTO dispatch_assignments (cohort, advertisement_id, assigned_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(cohort) DO UPDATE
+         SET advertisement_id = excluded.advertisement_id, assigned_at = excluded.assigned_at`,
+      [cohort, ad.id, isoNow()],
+    ).catch((error) => log('lane assignment failed:', error?.message || error));
+    taken.add(ad.id);
+    laneByCohort.set(cohort, ad.id);
+  }
+
+  return { cohortCount, laneByCohort };
+}
+
+/**
+ * A commission is recorded when the customer pays, but it stays on hold until
+ * the campaign actually reaches someone. The first message WhatsApp accepts is
+ * that moment.
+ */
+async function releaseAffiliateCommission(advertisementId) {
+  await run(
+    `UPDATE affiliate_commissions
+        SET status = 'available', released_at = COALESCE(released_at, ?)
+      WHERE advertisement_id = ? AND status = 'held'`,
+    [isoNow(), advertisementId],
+  ).catch((error) => log('affiliate release failed:', error?.message || error));
+}
+
+/**
+ * Spacing between two messages from the same account. Two messages a day are
+ * one in the morning and one about twelve hours later, never back to back.
+ */
+function sendGapMs(dailyMessageMode) {
+  const perDay = Math.max(1, Number(dailyMessageMode) || 1);
+  return Math.max(60 * 60_000, Math.floor((24 * 60 * 60_000) / perDay) - 60 * 60_000);
+}
+
+async function lastSendAt(accountId) {
+  const row = await one(
+    `SELECT MAX(COALESCE(submitted_at, last_attempt_at)) AS at
+       FROM delivery_messages
+      WHERE worker_account_id = ?
+        AND status IN ('submitted','accepted','delivered','unknown')`,
+    [accountId],
+  );
+  const at = row?.at ? Date.parse(row.at) : 0;
+  return Number.isFinite(at) ? at : 0;
 }
 
 /** Keeps one live session per active account. */
@@ -221,16 +345,21 @@ async function sentToday(accountId) {
   return Number(row?.total) || 0;
 }
 
-/** Claims the oldest eligible message atomically. */
-async function claim(account, maxAttempts) {
+/**
+ * Claims the oldest eligible message for the cohort's advertisement. There is
+ * no fleet-wide fallback: a cohort only ever sends for the campaign it owns, so
+ * recipients of one advertisement are never interleaved with another mid-cycle.
+ */
+async function claim(account, maxAttempts, advertisementId) {
   const now = isoNow();
+  const laneClause = advertisementId ? ' AND d.advertisement_id = ?' : '';
   const candidate = await one(
     `SELECT d.id
        FROM delivery_messages d
        JOIN advertisements a ON a.id = d.advertisement_id
       WHERE d.channel = 'whatsapp' AND d.status = 'queued'
         AND d.attempts < ?
-        AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)
+        AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)${laneClause}
         AND a.paused_at IS NULL AND a.archived_at IS NULL
         AND EXISTS (
           SELECT 1 FROM advertisement_orders o
@@ -238,7 +367,7 @@ async function claim(account, maxAttempts) {
              AND o.status = 'successful' AND o.campaign_status = 'active'
         )
       ORDER BY d.created_at ASC LIMIT 1`,
-    [maxAttempts, now],
+    advertisementId ? [maxAttempts, now, advertisementId] : [maxAttempts, now],
   );
   if (!candidate) return null;
   const claimed = await run(
@@ -307,6 +436,9 @@ async function deliver(account, job, cfg) {
       'UPDATE whatsapp_accounts SET messages_sent = messages_sent + 1, updated_at = ? WHERE id = ?',
       [now, account.id],
     );
+    // Delivery has started for this advertisement, so the worker's held
+    // commission can now become real, withdrawable money.
+    await releaseAffiliateCommission(job.advertisement_id);
     return true;
   } catch (error) {
     const now = isoNow();
@@ -337,20 +469,31 @@ async function drainQueue() {
     const cfg = await settings();
     if (cfg.paused) return;
     const accounts = await connectedAccounts();
+    await assignGroups(accounts, cfg.dispatchGroups);
+    const { cohortCount, laneByCohort } = await syncDispatchAssignments(cfg.dispatchGroups);
+    const gap = sendGapMs(cfg.dailyMessageMode);
+
     for (const account of accounts) {
       const session = sessions.get(account.id);
       if (!session?.isReady()) continue;
       // The daily allocation is a hard ceiling per connected account.
       if ((await sentToday(account.id)) >= cfg.dailyMessageMode) continue;
-      for (let index = 0; index < 3; index += 1) {
-        if ((await sentToday(account.id)) >= cfg.dailyMessageMode) break;
-        const job = await claim(account, cfg.maxAttempts);
-        if (!job) break;
-        const keepGoing = await deliver(account, job, cfg);
-        if (!keepGoing) break;
-        // A short, human pace protects the account's quality rating.
-        await new Promise((resolve) => setTimeout(resolve, 4_000 + Math.random() * 3_000));
-      }
+      // The second message waits for the next window instead of following the
+      // first one immediately, which is what keeps accounts available all day.
+      if (Date.now() - (await lastSendAt(account.id)) < gap) continue;
+
+      // A cohort sends only for the advertisement it owns until that campaign
+      // has nothing left to send. If its lane is momentarily empty the account
+      // waits for the next window instead of jumping into another campaign.
+      const cohort = Math.min(
+        Math.max(1, Number(account.dispatch_group) || 1),
+        cohortCount,
+      );
+      const lane = laneByCohort.get(cohort);
+      if (!lane) continue;
+      const job = await claim(account, cfg.maxAttempts, lane);
+      if (!job) continue;
+      await deliver(account, job, cfg);
     }
   } catch (error) {
     log('queue drain failed:', error?.message || error);

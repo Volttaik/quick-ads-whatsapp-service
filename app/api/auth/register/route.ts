@@ -4,6 +4,7 @@ import { ApiError, assertSameOrigin, clientKey, errorResponse, json, parseBody, 
 import { createSession, findUserByEmail, hashPassword, normalizeEmail, toProfile } from '@/lib/auth/session';
 import { isoNow, newId, run } from '@/lib/db/client';
 import { uniqueUsername } from '@/lib/db/slug-registry';
+import { attachReferral } from '@/lib/db/affiliates';
 import { sendWelcomeEmail } from '@/lib/email/resend';
 
 export const runtime = 'nodejs';
@@ -15,6 +16,8 @@ const schema = z.object({
   whatsapp: z.string().trim().min(8, 'Enter your WhatsApp number').max(30),
   password: z.string().min(8, 'Use at least 8 characters').max(128),
   terms: z.literal(true, { errorMap: () => ({ message: 'Please accept the terms' }) }),
+  /** Worker affiliate code from the invitation link. */
+  ref: z.string().trim().max(32).optional(),
 });
 
 export async function POST(request: NextRequest) {
@@ -37,6 +40,8 @@ export async function POST(request: NextRequest) {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [id, email, passwordHash, input.name.trim(), username, input.business.trim(), digits, digits, now, now],
     );
+    // The worker who introduced this customer earns on their paid campaigns.
+    if (input.ref) await attachReferral(id, input.ref);
     await run(
       `INSERT INTO user_preferences
        (user_id, view_milestones, new_reviews, low_balance, weekly_summary, auto_pause, updated_at)

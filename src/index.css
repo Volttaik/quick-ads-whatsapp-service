@@ -186,6 +186,89 @@
       transparent 72%
     );
   }
+  /*
+    Landing-page motion. Everything here is decorative: the text is complete
+    and readable before (and without) the animation, and reduced-motion users
+    get the static version.
+  */
+  .shimmer-text {
+    background-image: linear-gradient(
+      100deg,
+      hsl(var(--foreground)) 18%,
+      hsl(var(--primary)) 40%,
+      hsl(var(--foreground)) 62%
+    );
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: shimmer-text 8s linear infinite;
+  }
+  @keyframes shimmer-text {
+    from {
+      background-position: 130% 0;
+    }
+    to {
+      background-position: -130% 0;
+    }
+  }
+
+  /* A slow band of light across dark panels. */
+  .sweep {
+    position: relative;
+    overflow: hidden;
+  }
+  .sweep::after {
+    content: '';
+    position: absolute;
+    inset: -20%;
+    pointer-events: none;
+    background: linear-gradient(105deg, transparent 38%, hsl(0 0% 100% / 0.16) 50%, transparent 62%);
+    transform: translateX(-130%);
+    animation: sweep 7s ease-in-out infinite;
+  }
+  @keyframes sweep {
+    0%,
+    55% {
+      transform: translateX(-130%);
+    }
+    90%,
+    100% {
+      transform: translateX(130%);
+    }
+  }
+
+  /* Gentle 3D lift for the message stack. */
+  .tilt {
+    transform: perspective(1200px) rotateX(5deg) rotateY(-7deg);
+    transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .tilt:hover {
+    transform: perspective(1200px) rotateX(0deg) rotateY(0deg) translateY(-6px);
+  }
+
+  .marquee {
+    display: flex;
+    width: max-content;
+    animation: marquee 42s linear infinite;
+  }
+  .marquee:hover {
+    animation-play-state: paused;
+  }
+  @keyframes marquee {
+    to {
+      transform: translateX(-50%);
+    }
+  }
+
+  .graph-paper {
+    background-image: linear-gradient(hsl(var(--border)) 1px, transparent 1px),
+      linear-gradient(90deg, hsl(var(--border)) 1px, transparent 1px);
+    background-size: 56px 56px;
+    -webkit-mask-image: radial-gradient(ellipse at 50% 0%, black 8%, transparent 70%);
+    mask-image: radial-gradient(ellipse at 50% 0%, black 8%, transparent 70%);
+  }
+
   .no-scrollbar {
     scrollbar-width: none;
     -ms-overflow-style: none;

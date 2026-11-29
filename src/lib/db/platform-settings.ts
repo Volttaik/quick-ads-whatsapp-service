@@ -10,6 +10,10 @@ export type PlatformSettings = {
   messagingPaused: boolean;
   batchSize: number;
   maxAttempts: number;
+  /** Worker share of a referred customer's advertisement payment (basis points). */
+  affiliateRateBps: number;
+  /** Cohorts the connected accounts are divided into for parallel dispatch. */
+  dispatchGroups: number;
   updatedAt: string;
 };
 
@@ -20,6 +24,8 @@ type SettingsRow = {
   messaging_paused: number;
   batch_size: number;
   max_attempts: number;
+  affiliate_rate_bps: number;
+  dispatch_groups: number;
   updated_at: string;
 };
 
@@ -30,6 +36,8 @@ const DEFAULTS: PlatformSettings = {
   messagingPaused: false,
   batchSize: 25,
   maxAttempts: 3,
+  affiliateRateBps: 5000,
+  dispatchGroups: 2,
   updatedAt: '',
 };
 
@@ -43,6 +51,8 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     messagingPaused: Number(row.messaging_paused) === 1,
     batchSize: Math.min(200, Math.max(1, Number(row.batch_size) || 25)),
     maxAttempts: Math.min(10, Math.max(1, Number(row.max_attempts) || 3)),
+    affiliateRateBps: Math.min(10_000, Math.max(0, Number(row.affiliate_rate_bps ?? 5000))),
+    dispatchGroups: Math.min(5, Math.max(1, Number(row.dispatch_groups) || 1)),
     updatedAt: String(row.updated_at || ''),
   };
 }
@@ -59,7 +69,8 @@ export async function updatePlatformSettings(
   await run(
     `UPDATE platform_settings SET
        daily_message_mode = ?, reward_per_message_kobo = ?, minimum_withdrawal_kobo = ?,
-       messaging_paused = ?, batch_size = ?, max_attempts = ?, updated_at = ?
+       messaging_paused = ?, batch_size = ?, max_attempts = ?, affiliate_rate_bps = ?,
+       dispatch_groups = ?, updated_at = ?
      WHERE id = 'default'`,
     [
       Number(next.dailyMessageMode),
@@ -68,6 +79,8 @@ export async function updatePlatformSettings(
       next.messagingPaused ? 1 : 0,
       Math.round(Math.min(200, Math.max(1, next.batchSize))),
       Math.round(Math.min(10, Math.max(1, next.maxAttempts))),
+      Math.round(Math.min(10_000, Math.max(0, next.affiliateRateBps))),
+      Math.round(Math.min(5, Math.max(1, next.dispatchGroups))),
       new Date().toISOString(),
     ],
   );
