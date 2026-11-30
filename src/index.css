@@ -192,12 +192,8 @@
     get the static version.
   */
   .shimmer-text {
-    background-image: linear-gradient(
-      100deg,
-      hsl(var(--foreground)) 18%,
-      hsl(var(--primary)) 40%,
-      hsl(var(--foreground)) 62%
-    );
+    /* Always the brand orange: a burnt-to-bright sweep, never a colour switch. */
+    background-image: linear-gradient(100deg, #b4400f 12%, #ea580c 32%, #f9a06a 48%, #ea580c 64%, #b4400f 88%);
     background-size: 220% 100%;
     -webkit-background-clip: text;
     background-clip: text;
@@ -210,31 +206,6 @@
     }
     to {
       background-position: -130% 0;
-    }
-  }
-
-  /* A slow band of light across dark panels. */
-  .sweep {
-    position: relative;
-    overflow: hidden;
-  }
-  .sweep::after {
-    content: '';
-    position: absolute;
-    inset: -20%;
-    pointer-events: none;
-    background: linear-gradient(105deg, transparent 38%, hsl(0 0% 100% / 0.16) 50%, transparent 62%);
-    transform: translateX(-130%);
-    animation: sweep 7s ease-in-out infinite;
-  }
-  @keyframes sweep {
-    0%,
-    55% {
-      transform: translateX(-130%);
-    }
-    90%,
-    100% {
-      transform: translateX(130%);
     }
   }
 
@@ -267,6 +238,47 @@
     background-size: 56px 56px;
     -webkit-mask-image: radial-gradient(ellipse at 50% 0%, black 8%, transparent 70%);
     mask-image: radial-gradient(ellipse at 50% 0%, black 8%, transparent 70%);
+  }
+
+  /*
+    Landing-page entrance. Purely decorative: the text is in place and visible
+    the moment styles apply, and reduced-motion users get the settled state.
+  */
+  .reveal {
+    animation: reveal 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  @keyframes reveal {
+    from {
+      opacity: 0;
+      transform: translateY(18px);
+    }
+  }
+
+  /*
+    Elevation: wide, low-contrast shadows so surfaces float above the page
+    instead of being outlined. Layered (a tight contact shadow plus a long,
+    soft ambient one) is what gives cards their weight.
+  */
+  .shadow-soft-xs {
+    box-shadow: 0 1px 2px -1px rgba(24, 24, 27, 0.08), 0 3px 8px -3px rgba(24, 24, 27, 0.08);
+  }
+  .shadow-soft {
+    box-shadow: 0 2px 5px -2px rgba(24, 24, 27, 0.06), 0 16px 32px -18px rgba(24, 24, 27, 0.22);
+  }
+  .shadow-soft-lg {
+    box-shadow: 0 4px 10px -4px rgba(24, 24, 27, 0.08), 0 36px 64px -34px rgba(24, 24, 27, 0.32);
+  }
+  .shadow-orange {
+    box-shadow: 0 2px 6px -2px rgba(242, 102, 27, 0.35), 0 18px 36px -18px rgba(242, 102, 27, 0.6);
+  }
+  .dark .shadow-soft-xs {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 3px 10px -3px rgba(0, 0, 0, 0.55);
+  }
+  .dark .shadow-soft {
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45), 0 20px 40px -20px rgba(0, 0, 0, 0.8);
+  }
+  .dark .shadow-soft-lg {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5), 0 44px 72px -34px rgba(0, 0, 0, 0.9);
   }
 
   .no-scrollbar {

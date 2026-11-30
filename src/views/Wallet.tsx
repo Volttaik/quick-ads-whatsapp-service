@@ -16,7 +16,7 @@ export default function WalletPage() {
       <div className="grid gap-4 md:grid-cols-3">
         <Card shadow="none" className="bg-zinc-900 text-white md:col-span-2"><CardBody className="gap-1 p-6">
           <p className="text-sm text-zinc-400">Advertisements submitted</p><p className="text-4xl font-semibold tracking-tight">{stats?.totalAds ?? ads.length}</p>
-          <p className="mt-3 text-sm text-zinc-400">{stats?.totalSent ?? 0} messages sent over WhatsApp from connected accounts.</p>
+          <p className="mt-3 text-sm text-zinc-400">{stats?.totalSent ?? 0} messages delivered on WhatsApp.</p>
         </CardBody></Card>
         <Panel><div className="flex items-center gap-2 text-default-500"><Megaphone className="h-4 w-4" /><p className="text-sm">Published</p></div><p className="mt-2 text-2xl font-semibold tracking-tight">{stats?.publishedAds ?? 0}</p>
           <div className="mt-4 flex flex-col gap-2 text-sm">

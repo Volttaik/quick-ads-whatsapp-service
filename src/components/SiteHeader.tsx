@@ -7,18 +7,33 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Menu, X } from 'lucide-react';
 import Logo from './Logo';
 import ThemeToggle from './ThemeToggle';
+import { cn } from '@/lib/utils';
 
 export type NavLinkItem = { label: string; href: string };
 
 /** Fixed top header with logo, inline links (desktop), actions, and a menu button that opens a dropdown panel. */
-export default function SiteHeader({ links, actions }: { links: NavLinkItem[]; actions?: ReactNode }) {
+export default function SiteHeader({
+  links,
+  actions,
+  solid = false,
+}: {
+  links: NavLinkItem[];
+  actions?: ReactNode;
+  /** Opaque instead of translucent, for pages with dark sections behind the header. */
+  solid?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
   useEffect(() => setOpen(false), [pathname]);
 
   return (
     <>
-      <header className="fixed inset-x-0 top-0 z-50 border-b border-default-200 bg-background/80 backdrop-blur-lg">
+      <header
+        className={cn(
+          'fixed inset-x-0 top-0 z-50 border-b border-default-200 backdrop-blur-lg',
+          solid ? 'bg-background shadow-soft-xs' : 'bg-background/80',
+        )}
+      >
         <div className="bg-dots pointer-events-none absolute inset-0 opacity-50 [mask-image:linear-gradient(to_bottom,black,transparent)]" />
         <div className="relative mx-auto flex h-16 max-w-7xl items-center gap-3 px-6">
           <Logo />

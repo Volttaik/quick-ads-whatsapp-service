@@ -848,8 +848,8 @@ export default function CreateAd({ freeStandingId }: { freeStandingId?: string }
                   <span className="flex items-center gap-1.5">
                     <Signal className="h-3.5 w-3.5 text-primary" /> WhatsApp delivery
                   </span>
-                  {selectedPackage && <span>Delivered by connected WhatsApp business accounts</span>}
-                  {compensated && standing && <span>Delivered by connected WhatsApp business accounts</span>}
+                  {selectedPackage && <span>Delivered through real WhatsApp users who opted in</span>}
+                  {compensated && standing && <span>Delivered through real WhatsApp users who opted in</span>}
                 </div>
               </div>
 
