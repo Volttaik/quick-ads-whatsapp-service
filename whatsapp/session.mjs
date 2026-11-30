@@ -27,6 +27,22 @@ export class AccountSession {
     this.socket = null;
     this.closing = false;
     this.qr = '';
+    /**
+     * A pairing code replaces the QR image for this account. A pairing worker
+     * must never be shown a QR code, so the image is suppressed from the first
+     * update.
+     */
+    this.skipQr = account?.pairing_method === 'pairing';
+    /** The code currently shown to the worker, if any. */
+    this.pairingCode = '';
+    /** Shared in-flight pairing request, so two callers never race. */
+    this.pairingRequest = null;
+    this.lastPairingFailureAt = 0;
+    /** Resolves once WhatsApp is ready to accept a pairing request. */
+    this.ready = new Promise((resolve) => {
+      this.markReady = resolve;
+    });
+    this.ready.catch(() => undefined);
   }
 
   async start() {
@@ -49,36 +65,29 @@ export class AccountSession {
 
     socket.ev.on('creds.update', saveCreds);
 
-    /**
-     * Pairing-code linking.
-     *
-     * When the worker chooses the pairing-code method, the account row carries
-     * the phone number to link. WhatsApp hands back an eight-character code
-     * that the worker types on the phone instead of scanning a QR image. The
-     * request is made once per session attempt, and only while the credentials
-     * are not registered yet.
-     */
-    if (this.account?.pairing_method === 'pairing' && this.account?.pairing_phone && !state.creds?.registered) {
-      try {
-        const code = await socket.requestPairingCode(String(this.account.pairing_phone).replace(/\D/g, ''));
-        if (code) void this.handlers.onPairingCode?.(code);
-        // A pairing code replaces the QR image for this account.
-        this.skipQr = true;
-      } catch (error) {
-        void this.handlers.onPairingError?.(
-          String(error?.message || error).slice(0, 240),
-        );
-      }
+    // Pairing-code linking. When the worker chooses the pairing-code method,
+    // the account row carries the phone number to link and WhatsApp hands back
+    // an eight-character code the worker types on the phone. The request is
+    // made as soon as the socket is usable (see requestPairingCode).
+    if (this.account?.pairing_method === 'pairing' && this.account?.pairing_phone) {
+      void this.requestPairingCode().catch(() => undefined);
     }
 
     socket.ev.on('connection.update', (update) => {
       const { connection, lastDisconnect, qr } = update;
-      if (qr && !this.skipQr) {
-        this.qr = qr;
-        void this.handlers.onQr?.(qr);
+      if (qr) {
+        // The first update is the proof that the connection is live enough for
+        // a pairing request, so the code is requested from here on.
+        this.markReady?.();
+        if (!this.skipQr) {
+          this.qr = qr;
+          void this.handlers.onQr?.(qr);
+        }
       }
       if (connection === 'open') {
+        this.markReady?.();
         this.qr = '';
+        this.pairingCode = '';
         void this.handlers.onOpen?.(socket.user?.id);
       }
       if (connection === 'close') {
@@ -114,6 +123,53 @@ export class AccountSession {
         void this.handlers.onMessage?.(message);
       }
     });
+  }
+
+  /**
+   * Asks WhatsApp for the eight-character code the worker types on the phone.
+   *
+   * The request can only be delivered once the socket is open and has received
+   * its first server update; asking any earlier is rejected by WhatsApp with
+   * "Connection Closed", which is why the code used to never appear. It is
+   * safe to call repeatedly: callers share one in-flight request, a code that
+   * is already on screen is not replaced unless `force` is set, and a failed
+   * attempt backs off before asking again.
+   */
+  requestPairingCode(force = false) {
+    if (this.socket?.authState?.creds?.registered) return Promise.resolve('');
+    if (force) this.pairingCode = '';
+    if (this.pairingCode) return Promise.resolve(this.pairingCode);
+    if (this.pairingRequest) return this.pairingRequest;
+    const phone = String(this.account?.pairing_phone || '').replace(/\D/g, '');
+    if (!phone) return Promise.reject(new Error('The account has no phone number to pair.'));
+    if (Date.now() - this.lastPairingFailureAt < 20_000) return Promise.resolve('');
+
+    this.pairingRequest = (async () => {
+      try {
+        await Promise.race([
+          this.ready,
+          new Promise((_, reject) =>
+            setTimeout(
+              () => reject(new Error('WhatsApp did not open the connection in time.')),
+              30_000,
+            ),
+          ),
+        ]);
+        const code = await this.socket.requestPairingCode(phone);
+        if (!code) throw new Error('WhatsApp did not return a pairing code.');
+        this.pairingCode = code;
+        this.skipQr = true;
+        await this.handlers.onPairingCode?.(code);
+        return code;
+      } catch (error) {
+        this.lastPairingFailureAt = Date.now();
+        await this.handlers.onPairingError?.(String(error?.message || error).slice(0, 240));
+        throw error;
+      } finally {
+        this.pairingRequest = null;
+      }
+    })();
+    return this.pairingRequest;
   }
 
   isReady() {

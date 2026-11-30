@@ -411,7 +411,21 @@ async function syncSessions() {
   for (const account of accounts) {
     const waiting = retryAfter.get(account.id);
     if (waiting && waiting > Date.now()) continue;
-    if (sessions.has(account.id)) continue;
+    const live = sessions.get(account.id);
+    if (live) {
+      // The stored code is the single source of truth for the dashboard. An
+      // empty code on a pairing account that is still linking means the worker
+      // asked for a fresh one (the previous code expired), so ask WhatsApp
+      // again. The session itself guards against duplicate requests.
+      if (
+        account.pairing_method === 'pairing' &&
+        account.status === 'connecting' &&
+        !account.pairing_code
+      ) {
+        void live.requestPairingCode(true).catch(() => undefined);
+      }
+      continue;
+    }
     const session = new AccountSession(account, {
       onQr: (qr) => saveQr(account.id, qr),
       onPairingCode: (code) => savePairingCode(account.id, code),

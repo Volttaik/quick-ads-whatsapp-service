@@ -102,16 +102,30 @@ export async function createWorkerAccount(
   if (Number(count?.total) >= 10) {
     throw new ApiError(409, 'You already have the maximum of 10 connected accounts.');
   }
-  // The same number cannot be linked twice at the same time.
-  const duplicate = await one<{ id: string }>(
-    `SELECT id FROM whatsapp_accounts
+  const now = isoNow();
+  // The same number cannot be linked twice. A number that is still linking is
+  // restarted instead of refused: its pairing code may simply have expired.
+  const duplicate = await one<{ id: string; status: string }>(
+    `SELECT id, status FROM whatsapp_accounts
       WHERE worker_id = ? AND status <> 'disconnected'
         AND (pairing_phone = ? OR phone_number = ?)`,
     [workerId, phone, phone],
   );
-  if (duplicate) throw new ApiError(409, 'That WhatsApp number is already linked to your account.');
+  if (duplicate) {
+    if (duplicate.status === 'connected') {
+      throw new ApiError(409, 'That WhatsApp number is already connected to your account.');
+    }
+    await run(
+      `UPDATE whatsapp_accounts
+          SET status = 'connecting', pairing_method = ?, pairing_code = '', qr = '',
+              qr_expires_at = NULL, last_error = '', updated_at = ?
+        WHERE id = ?`,
+      [method, now, duplicate.id],
+    );
+    const restarted = await one<AccountRow>('SELECT * FROM whatsapp_accounts WHERE id = ?', [duplicate.id]);
+    return serializeAccount(restarted!, true);
+  }
 
-  const now = isoNow();
   const id = newId();
   await run(
     `INSERT INTO whatsapp_accounts
@@ -131,6 +145,34 @@ export async function createWorkerAccount(
   await rememberContact({ phone, name: input.label || '', source: 'worker_account', userId: workerId });
   const row = await one<AccountRow>('SELECT * FROM whatsapp_accounts WHERE id = ?', [id]);
   return serializeAccount(row!, true);
+}
+
+/**
+ * Asks WhatsApp for a fresh pairing code for an account that is still linking.
+ *
+ * A pairing code expires after a few minutes. Clearing it here returns the
+ * account to `connecting`, and the delivery runtime notices the empty code and
+ * requests a new one, which the dashboard then polls into view.
+ */
+export async function refreshPairingCode(workerId: string, accountId: string) {
+  const row = await one<AccountRow>(
+    'SELECT * FROM whatsapp_accounts WHERE id = ? AND worker_id = ?',
+    [accountId, workerId],
+  );
+  if (!row) throw new ApiError(404, 'Account not found.');
+  if (row.status === 'connected') throw new ApiError(409, 'That WhatsApp account is already connected.');
+  if (row.pairing_method !== 'pairing') {
+    throw new ApiError(409, 'That account is linking with a QR code.');
+  }
+  await run(
+    `UPDATE whatsapp_accounts
+        SET status = 'connecting', pairing_code = '', qr = '', qr_expires_at = NULL,
+            last_error = '', updated_at = ?
+      WHERE id = ?`,
+    [isoNow(), accountId],
+  );
+  const fresh = await one<AccountRow>('SELECT * FROM whatsapp_accounts WHERE id = ?', [accountId]);
+  return serializeAccount(fresh!, true);
 }
 
 export async function disconnectWorkerAccount(workerId: string, accountId: string) {

@@ -122,6 +122,7 @@ export default function WorkerDashboard() {
   const [phone, setPhone] = useState('');
   const [method, setMethod] = useState<'qr' | 'pairing'>('qr');
   const [connecting, setConnecting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<Account | null>(null);
   const [amount, setAmount] = useState('');
@@ -217,6 +218,22 @@ export default function WorkerDashboard() {
       toast.error(error instanceof Error ? error.message : 'Could not request the withdrawal.');
     } finally {
       setRequesting(false);
+    }
+  };
+
+  const requestNewCode = async () => {
+    if (!pending) return;
+    setRefreshing(true);
+    try {
+      const response = await fetch(`/api/worker/accounts/${pending.id}`, { method: 'PATCH' });
+      const payload = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(payload.error || 'Could not request a new code.');
+      toast.success('A new pairing code was requested. It appears below in a moment.');
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not request a new code.');
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -345,9 +362,14 @@ export default function WorkerDashboard() {
                 pending.pairingCode ? (
                   <div className="mt-3 flex flex-col items-center gap-2">
                     <p className="text-3xl font-semibold tracking-[0.35em] tabular-nums text-foreground">{pending.pairingCode}</p>
-                    <Button size="sm" variant="flat" startContent={<Copy className="h-3.5 w-3.5" />} onPress={() => void copyCode(pending.pairingCode || '')}>
-                      Copy code
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" variant="flat" startContent={<Copy className="h-3.5 w-3.5" />} onPress={() => void copyCode(pending.pairingCode || '')}>
+                        Copy code
+                      </Button>
+                      <Button size="sm" variant="light" isLoading={refreshing} onPress={() => void requestNewCode()}>
+                        New code
+                      </Button>
+                    </div>
                     <ol className="mt-1 space-y-1 text-center text-xs text-default-500">
                       <li>1. Open WhatsApp on that number.</li>
                       <li>2. Linked devices → Link with phone number.</li>
@@ -355,7 +377,12 @@ export default function WorkerDashboard() {
                     </ol>
                   </div>
                 ) : (
-                  <p className="mt-3 text-center text-xs text-default-500">Requesting a pairing code from WhatsApp…</p>
+                  <div className="mt-3 flex flex-col items-center gap-2">
+                    <p className="text-center text-xs text-default-500">Requesting a pairing code from WhatsApp…</p>
+                    <Button size="sm" variant="light" isLoading={refreshing} onPress={() => void requestNewCode()}>
+                      Ask again
+                    </Button>
+                  </div>
                 )
               ) : pending.qrImage ? (
                 <div className="mt-3 flex flex-col items-center gap-2">
