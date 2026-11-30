@@ -104,7 +104,7 @@ export default function Profile() {
 
   return (
     <div className="flex flex-col gap-6">
-      <Card shadow="sm" className="relative isolate overflow-hidden border border-default-200">
+      <Card shadow="none" className="relative isolate overflow-hidden border border-default-200">
         {/* Banner and avatar are separate stacking layers on purpose: the banner
             stays at the back (z-0) and the photo sits above it (z-20), so the
             photo is never covered when the two overlap. */}

@@ -5,6 +5,7 @@ import { all, isoNow, newId, one, run } from '@/lib/db/client';
 import { hashPassword, normalizeEmail } from '@/lib/auth/session';
 import { getPlatformSettings } from '@/lib/db/platform-settings';
 import { ensureReferralCode } from '@/lib/db/affiliates';
+import { rememberContact } from '@/lib/db/contacts';
 
 /**
  * WhatsApp service workers and their money.
@@ -126,6 +127,8 @@ export async function createWorkerAccount(
       now,
     ],
   );
+  // The connected number joins the platform directory, whoever it belongs to.
+  await rememberContact({ phone, name: input.label || '', source: 'worker_account', userId: workerId });
   const row = await one<AccountRow>('SELECT * FROM whatsapp_accounts WHERE id = ?', [id]);
   return serializeAccount(row!, true);
 }
@@ -283,6 +286,7 @@ export async function createWorker(input: {
   name: string;
   email: string;
   password: string;
+  phone?: string;
 }) {
   const name = String(input.name || '').trim().slice(0, 80);
   const email = normalizeEmail(input.email || '');
@@ -302,6 +306,7 @@ export async function createWorker(input: {
   );
   // Every worker can invite customers and earn a share of their ad spend.
   await ensureReferralCode(id);
+  await rememberContact({ phone: input.phone || '', name, source: 'worker', userId: id });
   return { id, name, email };
 }
 

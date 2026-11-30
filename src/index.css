@@ -281,6 +281,28 @@
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5), 0 44px 72px -34px rgba(0, 0, 0, 0.9);
   }
 
+  /*
+    The rocket drifts a few pixels so it reads as in flight. Decorative only:
+    it sits perfectly still for reduced-motion users.
+  */
+  .rocket-float {
+    animation: rocket-float 6s ease-in-out infinite;
+  }
+  @keyframes rocket-float {
+    0%,
+    100% {
+      transform: translateY(-6px) rotate(-1.5deg);
+    }
+    50% {
+      transform: translateY(6px) rotate(1.5deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .rocket-float {
+      animation: none;
+    }
+  }
+
   .no-scrollbar {
     scrollbar-width: none;
     -ms-overflow-style: none;

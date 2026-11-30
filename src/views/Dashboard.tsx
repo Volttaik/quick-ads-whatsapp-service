@@ -17,7 +17,7 @@ import { Button } from '@heroui/react';
 import ViewsChart from '@/components/ViewsChart';
 import QuickAdsBanner from '@/components/QuickAdsBanner';
 import CompensationCard from '@/components/CompensationCard';
-import { AdCard, EmptyState, FadeIn, Section, StatTile, ViewAll } from '@/components/ui';
+import { AdCard, EmptyState, FadeIn, Section, StatTile, TextCard, ViewAll } from '@/components/ui';
 import { compact, useStore } from '@/lib/store';
 
 /**
@@ -79,10 +79,10 @@ export default function Dashboard() {
       {hero ? (
         <FadeIn>
           <Link href={`/app/ads/${hero.id}`} className="block">
-            <div className="relative overflow-hidden rounded-2xl bg-zinc-900 p-5 text-white shadow-lg">
-              <div className="pointer-events-none absolute -right-10 -top-12 h-40 w-40 rounded-full bg-primary/25 blur-2xl" />
+            <div className="relative overflow-hidden rounded-2xl border border-default-200 bg-content1 p-5">
+              <div className="pointer-events-none absolute -right-10 -top-12 h-40 w-40 rounded-full bg-primary/15 blur-2xl" />
               <div className="relative">
-                <div className="flex items-center gap-2 text-[11px] uppercase tracking-[0.08em] text-zinc-400">
+                <div className="flex items-center gap-2 text-[11px] uppercase tracking-[0.08em] text-primary">
                   <Sparkles className="h-3.5 w-3.5" />
                   {hero.paused ? 'Paused campaign' : hero.submissionStatus === 'processing' ? 'Delivering now' : 'Published'}
                 </div>
@@ -90,22 +90,22 @@ export default function Dashboard() {
                 <div className="mt-4 flex items-end justify-between gap-3">
                   <div>
                     <p className="text-2xl font-semibold tabular-nums">{compact(hero.campaign?.uniqueReached ?? hero.reachedCount)}</p>
-                    <p className="text-xs text-zinc-400">
+                    <p className="text-xs text-default-500">
                       of {compact(hero.campaign?.targetReach ?? 0)} recipients reached
                     </p>
                   </div>
                   <div className="text-right">
                     <p className="text-2xl font-semibold tabular-nums">{hero.campaign?.progress ?? 0}%</p>
-                    <p className="text-xs text-zinc-400">{compact(hero.sentCount)} sent</p>
+                    <p className="text-xs text-default-500">{compact(hero.sentCount)} sent</p>
                   </div>
                 </div>
-                <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/15">
+                <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-default-100">
                   <div
                     className="h-full rounded-full bg-primary transition-[width] duration-700"
                     style={{ width: `${Math.max(2, Math.min(100, hero.campaign?.progress ?? 0))}%` }}
                   />
                 </div>
-                <p className="mt-3 flex items-center gap-1 text-xs text-zinc-400">
+                <p className="mt-3 flex items-center gap-1 text-xs text-primary">
                   Open campaign report <ArrowRight className="h-3.5 w-3.5" />
                 </p>
               </div>
@@ -154,7 +154,7 @@ export default function Dashboard() {
       <CompensationCard />
 
       <Section title="This week" description="Submitted · Published" action={<ViewAll href="/app/analytics" label="Analytics" />}>
-        <div className="rounded-large border border-default-200 bg-content1 p-4">
+        <TextCard className="p-4">
           {chart.length ? (
             <ViewsChart data={chart} />
           ) : (
@@ -162,7 +162,7 @@ export default function Dashboard() {
               No submissions yet this week.
             </div>
           )}
-        </div>
+        </TextCard>
       </Section>
 
       <Section
@@ -186,7 +186,7 @@ export default function Dashboard() {
 
       {reviews.length > 0 && (
         <Section title="Latest reviews" action={<ViewAll href="/app/reviews" />}>
-          <div className="rounded-large border border-default-200 bg-content1 px-4">
+          <TextCard>
             {reviews.slice(0, 3).map((review) => (
               <div key={review.id} className="flex gap-3 border-b border-default-100 py-3 last:border-0">
                 <div className="min-w-0 flex-1">
@@ -198,13 +198,13 @@ export default function Dashboard() {
                 </div>
               </div>
             ))}
-          </div>
+          </TextCard>
         </Section>
       )}
 
       <Section title="Recent activity" action={<ViewAll href="/app/notifications" />}>
         {notifications.length ? (
-          <div className="rounded-large border border-default-200 bg-content1 px-4">
+          <TextCard>
             {notifications.slice(0, 4).map((notification) => (
               <div key={notification.id} className="flex items-start gap-3 border-b border-default-100 py-3 last:border-0">
                 <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${notification.read ? 'bg-default-300' : 'bg-primary'}`} />
@@ -215,7 +215,7 @@ export default function Dashboard() {
                 <span className="shrink-0 text-[11px] text-default-400">{notification.time}</span>
               </div>
             ))}
-          </div>
+          </TextCard>
         ) : (
           <p className="rounded-large border border-default-200 bg-content1 py-6 text-center text-sm text-default-500">
             No notifications yet.

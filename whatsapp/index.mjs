@@ -53,6 +53,18 @@ async function saveOpen(accountId, userJid) {
       WHERE id = ?`,
     [phone, isoNow(), isoNow(), accountId],
   );
+  // Linking a number adds it to the platform directory with its owner.
+  await run(
+    `INSERT INTO platform_contacts
+      (id, phone, display_name, source, user_id, appearances, first_seen_at, last_seen_at, created_at, updated_at)
+     SELECT ?, phone_number, label, 'worker_account', worker_id, 1, ?, ?, ?, ?
+       FROM whatsapp_accounts WHERE id = ?
+     ON CONFLICT(phone) DO UPDATE SET
+       last_seen_at = excluded.last_seen_at,
+       appearances = platform_contacts.appearances + 1,
+       updated_at = excluded.updated_at`,
+    [crypto.randomUUID(), isoNow(), isoNow(), isoNow(), isoNow(), accountId],
+  );
   log(`account ${accountId} connected as +${phone}`);
 }
 
@@ -77,6 +89,19 @@ const START = /^(start|subscribe|opt ?in|join)$/i;
 
 async function recordInbound(phone, text, pushName) {
   const now = isoNow();
+  // Every number that writes to the platform joins its directory, whatever the
+  // message says. Consent stays in whatsapp_audience; this is identity.
+  await run(
+    `INSERT INTO platform_contacts
+      (id, phone, display_name, source, appearances, first_seen_at, last_seen_at, created_at, updated_at)
+     VALUES (?, ?, ?, 'inbound', 1, ?, ?, ?, ?)
+     ON CONFLICT(phone) DO UPDATE SET
+       display_name = CASE WHEN excluded.display_name <> '' THEN excluded.display_name ELSE platform_contacts.display_name END,
+       appearances = platform_contacts.appearances + 1,
+       last_seen_at = excluded.last_seen_at,
+       updated_at = excluded.updated_at`,
+    [crypto.randomUUID(), phone, String(pushName || '').slice(0, 120), now, now, now, now],
+  );
   const existing = await one(
     'SELECT id, consent_status FROM whatsapp_audience WHERE phone = ?',
     [phone],

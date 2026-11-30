@@ -592,7 +592,7 @@ export default function CreateAd({ freeStandingId }: { freeStandingId?: string }
           )}
         </Panel>
       ) : (
-        <Card shadow="sm" className="border border-default-200">
+        <Card shadow="none" className="border border-default-200">
           <CardBody className="p-4 sm:p-5">
             <PackageSelector value={packageCode} onChange={setPackageCode} />
           </CardBody>
@@ -899,7 +899,7 @@ export default function CreateAd({ freeStandingId }: { freeStandingId?: string }
             <p className="mb-3 flex items-center gap-1.5 text-sm font-medium text-default-500">
               <Smartphone className="h-4 w-4" /> Message preview
             </p>
-            <Card shadow="sm" className="border border-default-200 bg-default-50">
+            <Card shadow="none" className="border border-default-200 bg-default-50">
               <CardBody className="p-3">
                 <div className="rounded-large rounded-tl-sm border border-default-200 bg-white p-3 shadow-sm dark:bg-content1">
                   <div className="flex items-center gap-1.5 border-b border-default-100 pb-2 text-xs font-medium text-default-500">

@@ -66,7 +66,7 @@ export default function PaymentsCallback() {
   return (
     <div className="mx-auto flex max-w-xl flex-col gap-6">
       <PageHeader eyebrow="Payment" title="Campaign payment" subtitle="Quick Ads verifies every payment with Paystack before distribution begins." />
-      <Card shadow="sm" className="border border-default-200">
+      <Card shadow="none" className="border border-default-200">
         <CardBody className="gap-4 p-6">
           {state === 'verifying' && (
             <div className="flex items-center gap-3 text-sm text-default-600">

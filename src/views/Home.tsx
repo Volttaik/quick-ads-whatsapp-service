@@ -19,7 +19,6 @@ import { cn } from '@/lib/utils';
 
 const NAV = [
   { label: 'How it works', href: '#how' },
-  { label: 'For workers', href: '#earnings' },
   { label: 'Pricing', href: '#pricing' },
 ];
 
@@ -471,56 +470,6 @@ function Pricing() {
   );
 }
 
-const WORKER_FACTS: [string, string][] = [
-  ['Paid per message', 'You are paid for each message your WhatsApp delivers. Your live rate and balance sit in your worker account.'],
-  ['50% referral share', 'Every business you refer to Quick Ads shares half of its advertising spend with you, for as long as it advertises.'],
-  ['Held until it delivers', "A referral commission stays held until that business's campaign starts reaching people, so it always reflects real reach."],
-  ['Withdraw any time', 'Move your balance out once you reach the minimum withdrawal shown in your wallet.'],
-];
-
-function Earnings() {
-  return (
-    <section id="earnings" className="bg-background">
-      <div className="mx-auto max-w-7xl px-6 pb-20 md:pb-28">
-        <div className="grid items-center gap-12 rounded-[2rem] bg-[#FFF5EF] px-6 py-12 shadow-soft md:grid-cols-2 md:gap-16 md:px-12 md:py-16 dark:bg-default-100">
-          <div>
-            <Eyebrow>For workers</Eyebrow>
-            <h2 className="mt-4 text-3xl font-semibold leading-[1.1] tracking-tight md:text-[2.6rem]">
-              Deliver messages.
-              <span className="block text-default-400">Earn from every one that lands.</span>
-            </h2>
-            <p className="mt-5 max-w-md text-[15px] leading-relaxed text-default-600">
-              Workers connect their own WhatsApp and earn for the messages those numbers deliver. Refer a business to
-              Quick Ads and you also earn a share of what it spends — released when its campaign begins reaching people,
-              never on the payment alone.
-            </p>
-            <dl className="mt-9 space-y-3">
-              {WORKER_FACTS.map(([term, note]) => (
-                <div
-                  key={term}
-                  className="rounded-[1.1rem] border border-black/[0.04] bg-content1 px-4 py-3.5 shadow-soft-xs dark:border-white/10"
-                >
-                  <dt className="text-sm font-semibold tracking-tight text-primary">{term}</dt>
-                  <dd className="mt-1 text-[13px] leading-relaxed text-default-500">{note}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-
-          <div className="relative mx-auto w-full max-w-[330px]">
-            <div className="absolute inset-x-8 bottom-2 h-36 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(242,102,27,0.28),transparent_70%)] blur-xl" />
-            <Portrait
-              src="/illustrations/earnings.jpg"
-              alt="A worker holding the earnings from delivered messages"
-              className="relative"
-            />
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 const PLATFORM: { icon: typeof BadgeCheck; title: string; body: string }[] = [
   {
     icon: BadgeCheck,
@@ -664,9 +613,6 @@ function Footer() {
             <a href="#pricing" className="transition-colors hover:text-primary">
               Pricing
             </a>
-            <a href="#earnings" className="transition-colors hover:text-primary">
-              For workers
-            </a>
           </div>
         </div>
         <div>
@@ -703,7 +649,6 @@ export default function Home() {
       <Read />
       <Consent />
       <Pricing />
-      <Earnings />
       <Platform />
       <Closing />
       <Footer />

@@ -233,7 +233,7 @@ export default function MyAds() {
         </div>
         {pages > 1 && <div className="flex justify-center md:hidden"><Pagination size="sm" page={currentPage} total={pages} onChange={setPage} color="primary" /></div>}
         <div className="hidden md:block">
-        <Table aria-label="Advertisements" removeWrapper={false} shadow="sm" classNames={{ wrapper: 'border border-default-200 p-0', th: 'bg-default-50 first:pl-5', td: 'first:pl-5 py-3' }}
+        <Table aria-label="Advertisements" removeWrapper={false} shadow="none" classNames={{ wrapper: 'border border-default-200 p-0', th: 'bg-default-50 first:pl-5', td: 'first:pl-5 py-3' }}
           bottomContent={pages > 1 ? <div className="flex justify-center pb-3"><Pagination size="sm" page={currentPage} total={pages} onChange={setPage} color="primary" /></div> : null}>
           <TableHeader>
             <TableColumn>ADVERTISEMENT</TableColumn><TableColumn className="hidden md:table-cell">SUBMITTED</TableColumn><TableColumn className="hidden md:table-cell">DISTRIBUTION</TableColumn><TableColumn>STATUS</TableColumn><TableColumn align="end"> </TableColumn>

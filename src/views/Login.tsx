@@ -8,6 +8,7 @@ import { toast } from 'sonner';
 import { Button, Input } from '@heroui/react';
 import { Mail, Lock } from 'lucide-react';
 import AuthShell from '@/components/AuthShell';
+import Rocket from '@/components/Rocket';
 
 const schema = z.object({ email: z.string().email('Enter a valid email'), password: z.string().min(1, 'Enter your password') });
 
@@ -63,8 +64,7 @@ export default function Login() {
   };
 
   return (
-    <AuthShell title="Welcome back" quote="Your ads have been busy while you were away."
-      image={<img src="https://images.fillout.com/917623/v8v5aazidi/generated-images/gqVuPkiPE5m3vGrrw182wC/img_W_W4VTxhJ3BOeaXS.jpg" alt="Character laughing at phone" />}>
+    <AuthShell title="Welcome back" quote="Your ads have been busy while you were away." image={<Rocket className="h-full w-full" />}>
       <h1 className="text-2xl font-semibold tracking-tight">Log in to Quick Ads</h1>
       <p className="mt-1 text-sm text-default-500">Manage your advertisements, WhatsApp delivery and earnings.</p>
       <form onSubmit={submit} className="mt-8 flex flex-col gap-4">

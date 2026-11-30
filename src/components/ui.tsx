@@ -204,7 +204,7 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center gap-2 rounded-large border border-dashed border-default-300 px-6 py-10 text-center">
+    <div className="flex flex-col items-center gap-2 rounded-large border border-dashed border-default-300 bg-content1 px-6 py-10 text-center transition-shadow">
       {icon && <span className="grid h-11 w-11 place-items-center rounded-full bg-default-100 text-default-500 [&>svg]:h-5 [&>svg]:w-5">{icon}</span>}
       <p className="text-sm font-medium">{title}</p>
       {description && <p className="max-w-xs text-xs text-default-500">{description}</p>}
@@ -254,7 +254,7 @@ export function Thumb({ ad, className, fit = 'cover' }: { ad: Ad; className?: st
 export function AdCard({ ad }: { ad: Ad }) {
   return (
     <motion.div whileHover={{ y: -3 }} transition={{ duration: 0.2 }}>
-      <Card as={Link} href={`/app/ads/${ad.id}`} shadow="sm" className="block border border-default-200 transition-shadow hover:shadow-md dark:ring-1 dark:ring-white/[0.04]">
+      <Card as={Link} href={`/app/ads/${ad.id}`} shadow="none" className="block border border-default-200 transition-shadow dark:ring-1 dark:ring-white/[0.04]">
         <Thumb ad={ad} className="aspect-[4/3]" />
         <CardBody className="gap-1 p-4">
           <div className="flex items-center justify-between"><span className="text-xs text-default-500">{ad.submittedAt ? new Date(ad.submittedAt).toLocaleDateString() : 'Not submitted'}</span><StatusChip status={ad.submissionStatus} paused={ad.paused} /></div>
@@ -287,15 +287,53 @@ export function Stars({ value, size = 'h-4 w-4' }: { value: number; size?: strin
 
 export function Panel({ title, action, children, className }: { title?: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <Card shadow="sm" className={cn('border border-default-200 dark:ring-1 dark:ring-white/[0.04]', className)}>
+    <Card shadow="none" className={cn('border border-default-200 dark:ring-1 dark:ring-white/[0.04]', className)}>
       {title && <CardHeader className="flex items-center justify-between px-5 pt-5 pb-0"><h2 className="text-[15px] font-semibold">{title}</h2>{action}</CardHeader>}
       <CardBody className="p-5">{children}</CardBody>
     </Card>
   );
 }
 
+/**
+ * Flat text panel for the account area: a hairline border, an optional title
+ * row and ruled content. Account screens stay flat, so long lists of reviews,
+ * activity or submissions read as one surface instead of stacked cards.
+ */
+export function TextCard({
+  title,
+  description,
+  action,
+  children,
+  className,
+}: {
+  title?: string;
+  description?: string;
+  action?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <section className={cn('overflow-hidden rounded-large border border-default-200 bg-content1', className)}>
+      {(title || action) && (
+        <div className="flex items-end justify-between gap-3 border-b border-default-100 px-4 py-3">
+          <div>
+            {title && <h2 className="text-[15px] font-semibold tracking-tight">{title}</h2>}
+            {description && <p className="mt-0.5 text-xs text-default-500">{description}</p>}
+          </div>
+          {action}
+        </div>
+      )}
+      <div className="px-4">{children}</div>
+    </section>
+  );
+}
+
 export function FadeIn({ children, delay = 0 }: { children: ReactNode; delay?: number }) {
-  return <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, delay, ease: 'easeOut' }}>{children}</motion.div>;
+  return (
+    <div className="reveal" style={delay ? { animationDelay: `${delay}s` } : undefined}>
+      {children}
+    </div>
+  );
 }
 
 /** "View all" link used at the end of a dashboard section. */

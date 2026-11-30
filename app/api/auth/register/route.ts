@@ -5,6 +5,7 @@ import { createSession, findUserByEmail, hashPassword, normalizeEmail, toProfile
 import { isoNow, newId, run } from '@/lib/db/client';
 import { uniqueUsername } from '@/lib/db/slug-registry';
 import { attachReferral } from '@/lib/db/affiliates';
+import { rememberContact } from '@/lib/db/contacts';
 import { sendWelcomeEmail } from '@/lib/email/resend';
 
 export const runtime = 'nodejs';
@@ -40,6 +41,8 @@ export async function POST(request: NextRequest) {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [id, email, passwordHash, input.name.trim(), username, input.business.trim(), digits, digits, now, now],
     );
+    // The number joins the platform directory the moment the account exists.
+    await rememberContact({ phone: digits, name: input.name, source: 'customer', userId: id });
     // The worker who introduced this customer earns on their paid campaigns.
     if (input.ref) await attachReferral(id, input.ref);
     await run(

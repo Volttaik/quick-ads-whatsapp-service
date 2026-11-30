@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { toast } from 'sonner';
 import { Button, Input, Checkbox } from '@heroui/react';
 import AuthShell from '@/components/AuthShell';
+import Rocket from '@/components/Rocket';
 
 const schema = z.object({
   name: z.string().min(2, 'Enter your name'),
@@ -77,8 +78,7 @@ export default function Register() {
   );
 
   return (
-    <AuthShell title="Join 12,000+ sellers" quote="Put your products in front of buyers across Nigeria over WhatsApp — in minutes."
-      image={<img src="https://images.fillout.com/917623/v8v5aazidi/generated-images/oXQwQUNGULqF94AafQKkPy/img_c2YZu8icNwQdvwYJ.jpg" alt="Character signing up on a laptop" />}>
+    <AuthShell title="Launch your first advertisement" quote="Put your products in front of buyers across Nigeria over WhatsApp — in minutes." image={<Rocket className="h-full w-full" />}>
       <h1 className="text-2xl font-semibold tracking-tight">Create your account</h1>
       <p className="mt-1 text-sm text-default-500">Free to join. Pay only when your ads run.</p>
       <form onSubmit={submit} className="mt-8 flex flex-col gap-4">

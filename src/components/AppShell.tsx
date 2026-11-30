@@ -65,7 +65,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="relative min-h-screen bg-background pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-10">
       <div className="bg-dots pointer-events-none fixed inset-x-0 top-0 h-[360px] [mask-image:linear-gradient(to_bottom,black,transparent)]" />
-      <header className="sticky top-0 z-40 border-b border-default-200 bg-background/85 backdrop-blur-lg dark:shadow-sm">
+      <header className="sticky top-0 z-40 border-b border-default-200 bg-background/85 shadow-soft-xs backdrop-blur-lg dark:shadow-sm">
         <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 md:h-16 md:px-6">
           <Logo to="/app" />
           <nav className="ml-4 hidden items-center gap-1 md:flex" aria-label="Main">
@@ -119,7 +119,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       </main>
 
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-default-200 bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg dark:shadow-[0_-10px_28px_-18px_rgba(0,0,0,0.9)] md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-default-200 bg-background/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-10px_28px_-20px_rgba(24,24,27,0.35)] backdrop-blur-lg dark:shadow-[0_-10px_28px_-18px_rgba(0,0,0,0.9)] md:hidden"
         aria-label="Main"
       >
         <div className="mx-auto grid h-16 max-w-md grid-cols-5">
