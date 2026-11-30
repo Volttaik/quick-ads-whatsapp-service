@@ -51,12 +51,25 @@ export class AccountSession {
     const { state, saveCreds } = await useMultiFileAuthState(directory);
     const { version } = await fetchLatestBaileysVersion();
 
+    // A pairing attempt that never completed leaves a provisional identity in
+    // the stored credentials. Kept, every later connection tries to log in as
+    // a device WhatsApp never confirmed and is refused ("Connection Failure").
+    if (state.creds && !state.creds.registered && state.creds.me) {
+      state.creds.me = undefined;
+      state.creds.pairingCode = undefined;
+      await saveCreds().catch(() => undefined);
+    }
+
     const socket = makeWASocket({
       version,
       auth: state,
       logger: silentLogger,
       printQRInTerminal: false,
-      browser: Browsers.ubuntu('Quick Ads'),
+      // WhatsApp only accepts a real browser and operating-system pair when a
+      // phone number is linked: this advertises "Chrome (Ubuntu)" (platform 1).
+      // A custom label here is sent as the companion platform display and the
+      // pairing is rejected, so the worker's code can never be used.
+      browser: Browsers.ubuntu('Chrome'),
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
@@ -73,7 +86,7 @@ export class AccountSession {
       void this.requestPairingCode().catch(() => undefined);
     }
 
-    socket.ev.on('connection.update', (update) => {
+    socket.ev.on('connection.update', async (update) => {
       const { connection, lastDisconnect, qr } = update;
       if (qr) {
         // The first update is the proof that the connection is live enough for
@@ -94,6 +107,14 @@ export class AccountSession {
         if (this.closing) return;
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const reason = lastDisconnect?.error?.message || 'The WhatsApp connection closed.';
+        // Roll the provisional identity back so a failed attempt never leaves
+        // a session that can only fail to log in from then on.
+        if (this.account?.pairing_method === 'pairing' && !state.creds?.registered) {
+          state.creds.me = undefined;
+          state.creds.pairingCode = undefined;
+          this.pairingCode = '';
+          await saveCreds().catch(() => undefined);
+        }
         void this.handlers.onClose?.({ statusCode, reason });
       }
     });
