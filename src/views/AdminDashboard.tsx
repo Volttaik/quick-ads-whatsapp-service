@@ -94,6 +94,7 @@ type Overview = {
     openWithdrawals: number;
     advertisements: number;
     pendingAdvertisements: number;
+    contacts: number;
   };
   settings: {
     dailyMessageMode: 1 | 2;
@@ -381,6 +382,17 @@ export default function AdminDashboard() {
                 </div>
               ))}
             </div>
+          </section>
+
+          <section className="rounded-large border border-default-200 bg-content1 p-4">
+            <h2 className="text-[15px] font-semibold">Contacts collected</h2>
+            <p className="mt-0.5 text-xs text-default-500">
+              Every phone number stored when a customer registers, a worker joins or a WhatsApp account connects.
+            </p>
+            <p className="mt-3 text-2xl font-semibold tabular-nums">
+              {(data?.counts.contacts ?? 0).toLocaleString()}
+            </p>
+            <p className="text-[11px] text-default-500">phone numbers in the contact directory</p>
           </section>
 
           <section className="rounded-large border border-default-200 bg-content1 p-4">

@@ -223,7 +223,7 @@ export async function affiliateSummary(workerId: string): Promise<AffiliateSumma
     '',
     `Join with my link and run your first campaign: ${link}`,
     '',
-    `Every customer I bring to Quick Ads earns me ${percent}% of what they spend on ads.`,
+    `Every advertisement bought by a customer who joins with my link earns me ${percent}% of what they pay.`,
   ].join('\n');
 
   return {

@@ -586,12 +586,13 @@ export default function WorkerDashboard() {
 
           <section className="rounded-large border border-default-200 bg-content1 p-4">
             <h2 className="flex items-center gap-2 text-[15px] font-semibold">
-              <Share2 className="h-4 w-4 text-primary" /> Your affiliate message
+              <Share2 className="h-4 w-4 text-primary" /> Affiliate revenue
             </h2>
             <p className="mt-1 text-xs text-default-500">
-              Share this with anyone who needs advertising. Every customer who joins with your link and pays for an
-              advertisement earns you {Math.round((data?.affiliate?.rateBps ?? 5000) / 100)}% of what they spend, for
-              as long as they keep advertising.
+              You earn {Math.round((data?.affiliate?.rateBps ?? 5000) / 100)}% of every advertisement purchased by a
+              customer who registered through your affiliate link — a share of each ad they buy, not a fixed amount per
+              message. Their payment is recorded as your commission, and it becomes withdrawable as soon as their
+              campaign starts delivering.
             </p>
             <div className="mt-3 flex items-center gap-2 rounded-medium border border-default-200 bg-default-50 px-3 py-2 dark:bg-default-100/40">
               <span className="min-w-0 flex-1 truncate text-xs text-default-600">{data?.affiliate?.link ?? '—'}</span>
@@ -627,9 +628,10 @@ export default function WorkerDashboard() {
               </Button>
             </div>
             <p className="mt-3 text-[11px] text-default-400">
-              Your code is <span className="font-semibold text-default-500">{data?.affiliate?.code ?? '—'}</span>. A
-              commission is recorded when the customer&apos;s payment is verified and stays on hold until their campaign
-              actually starts delivering, then it becomes withdrawable.
+              Your code is <span className="font-semibold text-default-500">{data?.affiliate?.code ?? '—'}</span>. Every
+              advertisement the same customer buys later earns you the same share again. A commission is recorded when
+              the customer&apos;s payment is verified and stays on hold until their campaign actually starts delivering,
+              then it becomes withdrawable.
             </p>
           </section>
 

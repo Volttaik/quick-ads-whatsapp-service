@@ -1,7 +1,11 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { brandLogoUrl } from './branding.mjs';
 
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+/** The only footer an advertisement carries. */
+export const AUTOMATED_NOTICE = '_This is an automated message._';
 
 export function digits(value) {
   return String(value || '').replace(/\D/g, '');
@@ -49,17 +53,51 @@ export function buildCaption(ad) {
   if (number) contact.push(`Phone - +${number}`);
   if (contact.length) parts.push(contact.join('\n'));
   parts.push(publicAdUrl(ad));
-  parts.push('— Sent via Quick Ads. Reply STOP to stop these messages.');
+  // Italic in WhatsApp, so the notice reads as a footer rather than the offer.
+  parts.push(AUTOMATED_NOTICE);
   return parts.join('\n\n').slice(0, 4096);
 }
 
 async function download(url) {
   const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-  if (!response.ok) throw new Error(`Could not download the advertisement image (HTTP ${response.status}).`);
+  if (!response.ok) throw new Error(`Could not download the media (HTTP ${response.status}).`);
   const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.length === 0) throw new Error('The advertisement image was empty.');
-  if (buffer.length > 16 * 1024 * 1024) throw new Error('The advertisement image is larger than WhatsApp allows.');
+  if (buffer.length === 0) throw new Error('The downloaded media was empty.');
+  if (buffer.length > 16 * 1024 * 1024) throw new Error('The downloaded media is larger than WhatsApp allows.');
   return buffer;
+}
+
+let logoBytes = null;
+let logoRetryAt = 0;
+
+/**
+ * The company logo, fetched once from its hosted (R2) URL. A logo problem must
+ * never stop an advertisement: the send continues without it and the download
+ * is retried later.
+ */
+async function brandLogo() {
+  if (logoBytes) return logoBytes;
+  if (Date.now() < logoRetryAt) return null;
+  try {
+    logoBytes = await download(brandLogoUrl());
+    return logoBytes;
+  } catch (error) {
+    logoRetryAt = Date.now() + 10 * 60_000;
+    console.warn('[quick-ads] company logo unavailable:', error?.message || error);
+    return null;
+  }
+}
+
+/** Sends the brand mark after the advertisement. Best effort, never retried. */
+async function sendBrandLogo(sock, jid) {
+  const logo = await brandLogo();
+  if (!logo) return;
+  try {
+    await sock.sendMessage(jid, { image: logo, mimetype: 'image/png' });
+  } catch (error) {
+    // The advertisement already arrived; a missing logo is not a failed send.
+    console.warn('[quick-ads] company logo delivery failed:', error?.message || error);
+  }
 }
 
 /** Sends the advertisement from one connected account. */
@@ -72,22 +110,34 @@ export async function sendAdvertisement(sock, ad) {
     try {
       const buffer = await download(url);
       const mime = String(ad.mime_type || '').split(';')[0].toLowerCase();
-      if (IMAGE_MIMES.has(mime) || (!mime && ad.kind === 'image')) {
-        return await sock.sendMessage(jid, {
-          image: buffer,
-          caption,
-          mimetype: mime === 'image/jpg' ? 'image/jpeg' : mime || 'image/jpeg',
-        });
-      }
-      return await sock.sendMessage(jid, {
-        document: buffer,
-        mimetype: mime || 'application/octet-stream',
-        fileName: `advertisement-${ad.id.slice(0, 8)}`,
-        caption,
-      });
+      const sent = IMAGE_MIMES.has(mime) || (!mime && ad.kind === 'image')
+        ? await sock.sendMessage(jid, {
+            image: buffer,
+            caption,
+            mimetype: mime === 'image/jpg' ? 'image/jpeg' : mime || 'image/jpeg',
+          })
+        : await sock.sendMessage(jid, {
+            document: buffer,
+            mimetype: mime || 'application/octet-stream',
+            fileName: `advertisement-${ad.id.slice(0, 8)}`,
+            caption,
+          });
+      // The advertisement has its own picture, so the company logo follows it.
+      await sendBrandLogo(sock, jid);
+      return sent;
     } catch (error) {
       // A media problem must not lose the advertisement: the text still goes.
       console.warn('[quick-ads] image delivery failed, sending text only:', error?.message || error);
+    }
+  }
+
+  // No advertisement picture: the logo itself carries the message.
+  const logo = await brandLogo();
+  if (logo) {
+    try {
+      return await sock.sendMessage(jid, { image: logo, mimetype: 'image/png', caption });
+    } catch (error) {
+      console.warn('[quick-ads] logo delivery failed, sending text only:', error?.message || error);
     }
   }
 

@@ -794,7 +794,7 @@ export default function CreateAd({ freeStandingId }: { freeStandingId?: string }
                 label="Short caption (optional)"
                 labelPlacement="outside"
                 placeholder="e.g. Fresh pepper sauce, 20% off this week only."
-                description="An optional opening line for the WhatsApp message. Your title, description, image, contact number, advertisement link and a STOP notice are added automatically. WhatsApp has no character limit."
+                description="An optional opening line for the WhatsApp message. Your title, description, image, contact number, advertisement link and an automated-message notice are added automatically. WhatsApp has no character limit."
                 variant="bordered"
                 minRows={3}
                 value={form.smsMessage}

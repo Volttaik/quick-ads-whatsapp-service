@@ -3,6 +3,7 @@ import { applyReceipt } from './ledger.mjs';
 import { ensureSchema } from './migrate.mjs';
 import { all, dayKey, isoNow, one, run, settings } from './db.mjs';
 import { recipientJid, sendAdvertisement, sendSystemMessage, appBaseUrl } from './sender.mjs';
+import { ensureBrandLogo } from './branding.mjs';
 import { windowHours } from './pacing.mjs';
 
 /**
@@ -659,6 +660,11 @@ async function main() {
   // migrations here makes boot order irrelevant.
   const schema = await ensureSchema();
   log(`schema ready (${schema.applied} migration${schema.applied === 1 ? '' : 's'} applied)`);
+  // The logo every advertisement carries is hosted, not bundled: put it in R2
+  // once so WhatsApp can download it from its public URL.
+  await ensureBrandLogo()
+    .then((url) => log(`company logo ready at ${url}`))
+    .catch((error) => log('company logo upload failed:', error?.message || error));
   // Recover sends interrupted by a crash. They are not retried automatically:
   // the message may already have reached WhatsApp, and a duplicate is worse.
   await run(

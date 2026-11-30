@@ -526,6 +526,7 @@ export async function platformCounts() {
     withdrawals_open: number;
     ads_total: number;
     ads_pending: number;
+    contacts: number;
   }>(
     `SELECT
       (SELECT COUNT(*) FROM users WHERE role = 'worker') AS workers,
@@ -539,7 +540,8 @@ export async function platformCounts() {
       (SELECT COUNT(*) FROM affiliate_commissions) AS affiliate_orders,
       (SELECT COUNT(*) FROM withdrawals WHERE status IN ('requested','approved')) AS withdrawals_open,
       (SELECT COUNT(*) FROM advertisements WHERE archived_at IS NULL) AS ads_total,
-      (SELECT COUNT(*) FROM advertisement_submissions WHERE status = 'pending') AS ads_pending`,
+      (SELECT COUNT(*) FROM advertisement_submissions WHERE status = 'pending') AS ads_pending,
+      (SELECT COUNT(*) FROM platform_contacts) AS contacts`,
   );
   return {
     workers: Number(row?.workers) || 0,
@@ -554,5 +556,7 @@ export async function platformCounts() {
     openWithdrawals: Number(row?.withdrawals_open) || 0,
     advertisements: Number(row?.ads_total) || 0,
     pendingAdvertisements: Number(row?.ads_pending) || 0,
+    /** Every distinct phone number the platform has stored. */
+    contacts: Number(row?.contacts) || 0,
   };
 }
