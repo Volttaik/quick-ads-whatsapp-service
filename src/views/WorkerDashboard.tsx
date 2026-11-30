@@ -31,6 +31,8 @@ type Account = {
   method?: 'qr' | 'pairing';
   qrImage: string;
   pairingCode?: string;
+  /** The number still being linked, shown until the account connects. */
+  linkPhone?: string;
   lastConnectedAt: string | null;
   lastError: string;
   messagesSent: number;
@@ -371,9 +373,9 @@ export default function WorkerDashboard() {
                       </Button>
                     </div>
                     <ol className="mt-1 space-y-1 text-center text-xs text-default-500">
-                      <li>1. Open WhatsApp on that number.</li>
-                      <li>2. Linked devices → Link with phone number.</li>
-                      <li>3. Type the code shown above.</li>
+                      <li>Open WhatsApp on that number.</li>
+                      <li>Linked devices → Link with phone number.</li>
+                      <li>Type the code shown above. It stays the same until the number links.</li>
                     </ol>
                   </div>
                 ) : (
@@ -412,7 +414,15 @@ export default function WorkerDashboard() {
                         </Chip>
                       </>
                     }
-                    subtitle={account.phoneNumber ? `+${account.phoneNumber}` : pending?.id === account.id ? 'Waiting for the code' : 'Not paired yet'}
+                    subtitle={
+                      account.phoneNumber
+                        ? `+${account.phoneNumber}`
+                        : account.linkPhone
+                          ? `Linking +${account.linkPhone}`
+                          : pending?.id === account.id
+                            ? 'Waiting for the code'
+                            : 'Not paired yet'
+                    }
                     meta={
                       <>
                         <span>{account.messagesSent} messages sent</span>

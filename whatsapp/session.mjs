@@ -14,6 +14,23 @@ const silentLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'warn' });
 const STATUS = { 0: 'failed', 1: 'pending', 2: 'submitted', 3: 'delivered', 4: 'read', 5: 'read' };
 
 /**
+ * The alphabet WhatsApp accepts for a pairing code (Crockford base 32).
+ *
+ * A code we generate ourselves is kept for the whole attempt and sent again
+ * on every reconnect, so the code on the worker's screen never changes while
+ * WhatsApp reopens the socket underneath it.
+ */
+const PAIRING_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+export function newPairingCode() {
+  let code = '';
+  for (let index = 0; index < 8; index += 1) {
+    code += PAIRING_ALPHABET[Math.floor(Math.random() * PAIRING_ALPHABET.length)];
+  }
+  return code;
+}
+
+/**
  * One linked WhatsApp device for one worker account.
  *
  * The session credentials live in a per-account directory so a restart
@@ -35,6 +52,8 @@ export class AccountSession {
     this.skipQr = account?.pairing_method === 'pairing';
     /** The code currently shown to the worker, if any. */
     this.pairingCode = '';
+    /** True once WhatsApp accepted a pairing request for this socket. */
+    this.pairingRequested = false;
     /** Shared in-flight pairing request, so two callers never race. */
     this.pairingRequest = null;
     this.lastPairingFailureAt = 0;
@@ -79,9 +98,9 @@ export class AccountSession {
     socket.ev.on('creds.update', saveCreds);
 
     // Pairing-code linking. When the worker chooses the pairing-code method,
-    // the account row carries the phone number to link and WhatsApp hands back
-    // an eight-character code the worker types on the phone. The request is
-    // made as soon as the socket is usable (see requestPairingCode).
+    // the account row carries the phone number to link and an eight-character
+    // code the worker types on the phone. The same stored code is requested
+    // again on every reconnect, so it stays on screen until the number links.
     if (this.account?.pairing_method === 'pairing' && this.account?.pairing_phone) {
       void this.requestPairingCode().catch(() => undefined);
     }
@@ -144,6 +163,50 @@ export class AccountSession {
         void this.handlers.onMessage?.(message);
       }
     });
+
+    // The account's own directory. WhatsApp sends the saved contact list when
+    // the device connects and again whenever it changes; groups arrive with
+    // their members. Each of these feeds the shared contact directory.
+    socket.ev.on('contacts.upsert', (contacts) => {
+      if (contacts?.length) void this.handlers.onContacts?.(contacts);
+    });
+    socket.ev.on('contacts.update', (contacts) => {
+      if (contacts?.length) void this.handlers.onContacts?.(contacts);
+    });
+    socket.ev.on('messaging-history.set', ({ contacts }) => {
+      if (contacts?.length) void this.handlers.onContacts?.(contacts);
+    });
+    socket.ev.on('groups.upsert', (groups) => {
+      if (groups?.length) void this.handlers.onGroups?.(groups);
+    });
+    socket.ev.on('groups.update', (groups) => {
+      for (const group of groups || []) {
+        if (group?.id) void this.handlers.onGroupUpdate?.(group.id);
+      }
+    });
+    socket.ev.on('group-participants.update', (update) => {
+      if (update?.id) void this.handlers.onGroupUpdate?.(update.id);
+    });
+  }
+
+  /**
+   * The eight-character code for this account, generated once and reused.
+   * A code that is already stored is the one the worker can see, so a
+   * reconnecting socket requests it again instead of replacing it.
+   */
+  async ensurePairingCode() {
+    const stored = String(this.pairingCode || this.account?.pairing_code || '')
+      .trim()
+      .toUpperCase();
+    if (stored.length === 8) {
+      this.pairingCode = stored;
+      return stored;
+    }
+    const code = newPairingCode();
+    this.pairingCode = code;
+    this.account = { ...(this.account || {}), pairing_code: code };
+    await this.handlers.onPairingCode?.(code);
+    return code;
   }
 
   /**
@@ -158,8 +221,12 @@ export class AccountSession {
    */
   requestPairingCode(force = false) {
     if (this.socket?.authState?.creds?.registered) return Promise.resolve('');
-    if (force) this.pairingCode = '';
-    if (this.pairingCode) return Promise.resolve(this.pairingCode);
+    if (force) {
+      this.pairingCode = '';
+      this.pairingRequested = false;
+      if (this.account) this.account.pairing_code = '';
+    }
+    if (this.pairingCode && this.pairingRequested) return Promise.resolve(this.pairingCode);
     if (this.pairingRequest) return this.pairingRequest;
     const phone = String(this.account?.pairing_phone || '').replace(/\D/g, '');
     if (!phone) return Promise.reject(new Error('The account has no phone number to pair.'));
@@ -167,6 +234,9 @@ export class AccountSession {
 
     this.pairingRequest = (async () => {
       try {
+        // The code is stored before the request, so it is on screen while
+        // WhatsApp is still opening the pairing request.
+        const code = await this.ensurePairingCode();
         await Promise.race([
           this.ready,
           new Promise((_, reject) =>
@@ -176,12 +246,15 @@ export class AccountSession {
             ),
           ),
         ]);
-        const code = await this.socket.requestPairingCode(phone);
-        if (!code) throw new Error('WhatsApp did not return a pairing code.');
-        this.pairingCode = code;
+        const requested = await this.socket.requestPairingCode(phone, code);
+        if (!requested) throw new Error('WhatsApp did not return a pairing code.');
+        this.pairingRequested = true;
         this.skipQr = true;
-        await this.handlers.onPairingCode?.(code);
-        return code;
+        if (requested !== code) {
+          this.pairingCode = requested;
+          await this.handlers.onPairingCode?.(requested);
+        }
+        return this.pairingCode;
       } catch (error) {
         this.lastPairingFailureAt = Date.now();
         await this.handlers.onPairingError?.(String(error?.message || error).slice(0, 240));

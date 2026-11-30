@@ -26,6 +26,8 @@ export type WorkerAccount = {
   qrExpiresAt: string | null;
   /** Eight-character code to type on the phone, when pairing was chosen. */
   pairingCode: string;
+  /** The number being linked, kept visible until it connects. */
+  linkPhone: string;
   lastConnectedAt: string | null;
   lastError: string;
   messagesSent: number;
@@ -43,6 +45,7 @@ type AccountRow = {
   qr: string;
   qr_expires_at: string | null;
   pairing_method: string;
+  pairing_phone: string;
   pairing_code: string;
   last_connected_at: string | null;
   last_error: string;
@@ -61,6 +64,7 @@ export function serializeAccount(row: AccountRow, includeQr = false): WorkerAcco
     qr: includeQr && row.status === 'qr' ? row.qr : '',
     qrExpiresAt: includeQr ? row.qr_expires_at : null,
     pairingCode: includeQr && row.status !== 'connected' ? row.pairing_code : '',
+    linkPhone: row.pairing_phone || '',
     lastConnectedAt: row.last_connected_at,
     lastError: row.last_error,
     messagesSent: Number(row.messages_sent) || 0,

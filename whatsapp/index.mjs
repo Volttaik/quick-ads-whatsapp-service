@@ -2,8 +2,20 @@ import { AccountSession, closeReason, inboundText } from './session.mjs';
 import { applyReceipt } from './ledger.mjs';
 import { ensureSchema } from './migrate.mjs';
 import { all, dayKey, isoNow, one, run, settings } from './db.mjs';
-import { recipientJid, sendAdvertisement, sendSystemMessage, appBaseUrl } from './sender.mjs';
+import {
+  sendAdvertisement,
+  sendBrandedMessage,
+  sendSystemMessage,
+  appBaseUrl,
+} from './sender.mjs';
 import { ensureBrandLogo } from './branding.mjs';
+import {
+  refreshGroup,
+  rememberParticipant,
+  saveContacts,
+  saveGroup,
+  syncAccountDirectory,
+} from './directory.mjs';
 import { windowHours } from './pacing.mjs';
 
 /**
@@ -77,11 +89,16 @@ async function saveOpen(accountId, userJid) {
 async function saveClose(accountId, { statusCode, reason }) {
   const kind = closeReason(statusCode);
   const status = kind === 'loggedOut' ? 'disconnected' : kind === 'replaced' ? 'error' : 'connecting';
+  // A pairing code survives a dropped socket: the same code is requested again
+  // on the next connection, so it never disappears from the worker's screen.
+  // Only a real logout brings that attempt to an end.
   await run(
     `UPDATE whatsapp_accounts
-        SET status = ?, qr = '', qr_expires_at = NULL, pairing_code = '', last_error = ?, updated_at = ?
+        SET status = ?, qr = '', qr_expires_at = NULL,
+            pairing_code = CASE WHEN ? = 'disconnected' THEN '' ELSE pairing_code END,
+            last_error = ?, updated_at = ?
       WHERE id = ?`,
-    [status, String(reason || '').slice(0, 400), isoNow(), accountId],
+    [status, status, String(reason || '').slice(0, 400), isoNow(), accountId],
   );
   sessions.delete(accountId);
   if (status !== 'disconnected') {
@@ -168,9 +185,23 @@ async function recordInbound(phone, text, pushName) {
   return { reply: '' };
 }
 
-async function handleInbound(session, message) {
+async function handleInbound(session, account, message) {
   const jid = message.key.remoteJid || '';
-  if (!jid.endsWith('@s.whatsapp.net')) return; // groups and broadcasts are never imported
+  try {
+    if (jid.endsWith('@g.us')) {
+      // A group is not a conversation with the platform, but whoever writes in
+      // it is a phone number the account can reach, so it joins the directory.
+      await rememberParticipant(
+        account,
+        message.key.participant || message.key.participantAlt || message.participant,
+        message.pushName,
+      );
+      return;
+    }
+  } catch (error) {
+    log('group participant sync failed:', error?.message || error);
+  }
+  if (!jid.endsWith('@s.whatsapp.net')) return; // broadcasts and channels are never imported
   const phone = jid.split('@')[0].split(':')[0].replace(/\D/g, '');
   if (!phone) return;
   const text = inboundText(message);
@@ -352,7 +383,8 @@ async function sendPendingWelcome(accountId) {
       '',
       'Reply STOP at any time to stop receiving campaign messages.',
     ].join('\n');
-    await sendSystemMessage(session, account.phone_number, text);
+    // This is the one message that carries the company logo.
+    await sendBrandedMessage(session, account.phone_number, text);
     welcomeRetry.delete(accountId);
     log(`account ${accountId} welcomed on +${account.phone_number}`);
   } catch (error) {
@@ -404,6 +436,24 @@ async function lastSendAt(accountId) {
   return Number.isFinite(at) ? at : 0;
 }
 
+/** Full directory refreshes run on connect and then every six hours. */
+const DIRECTORY_SYNC_MS = 6 * 3_600_000;
+const directorySyncedAt = new Map();
+
+/**
+ * Stores the groups and contacts of a connected account. It is deliberately
+ * off the hot path: a slow directory read must never hold up delivery, and a
+ * failure is retried on the next session tick.
+ */
+function syncDirectory(account, session) {
+  if (!session?.isReady()) return;
+  if (Date.now() - (directorySyncedAt.get(account.id) || 0) < DIRECTORY_SYNC_MS) return;
+  directorySyncedAt.set(account.id, Date.now());
+  void syncAccountDirectory(session.socket, account).catch((error) =>
+    log(`directory sync failed for ${account.id}:`, error?.message || error),
+  );
+}
+
 /** Keeps one live session per active account. */
 async function syncSessions() {
   const accounts = await connectedAccounts();
@@ -418,13 +468,13 @@ async function syncSessions() {
       // empty code on a pairing account that is still linking means the worker
       // asked for a fresh one (the previous code expired), so ask WhatsApp
       // again. The session itself guards against duplicate requests.
-      if (
-        account.pairing_method === 'pairing' &&
-        account.status === 'connecting' &&
-        !account.pairing_code
-      ) {
-        void live.requestPairingCode(true).catch(() => undefined);
+      if (account.pairing_method === 'pairing' && account.status !== 'connected') {
+        // Safe to repeat: the session reuses the stored code and only asks
+        // WhatsApp when this socket has not already requested it. An empty
+        // stored code means the worker asked for a fresh one.
+        void live.requestPairingCode(!account.pairing_code).catch(() => undefined);
       }
+      syncDirectory(account, live);
       continue;
     }
     const session = new AccountSession(account, {
@@ -445,7 +495,27 @@ async function syncSessions() {
           log('receipt failed:', error?.message || error);
         }
       },
-      onMessage: (message) => handleInbound(sessions.get(account.id), message),
+      onMessage: (message) => handleInbound(sessions.get(account.id), account, message),
+      onContacts: (contacts) =>
+        saveContacts(account, contacts).catch((error) =>
+          log(`contact sync failed for ${account.id}:`, error?.message || error),
+        ),
+      onGroups: (groups) => {
+        void (async () => {
+          for (const group of groups) {
+            try {
+              await saveGroup(account, group);
+            } catch (error) {
+              log(`group sync failed for ${group?.id}:`, error?.message || error);
+            }
+          }
+        })();
+      },
+      onGroupUpdate: (groupJid) => {
+        void refreshGroup(sessions.get(account.id)?.socket, account, groupJid).catch((error) =>
+          log(`group refresh failed for ${groupJid}:`, error?.message || error),
+        );
+      },
     });
     sessions.set(account.id, session);
     retryAfter.delete(account.id);

@@ -4,8 +4,14 @@ import { brandLogoUrl } from './branding.mjs';
 
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
-/** The only footer an advertisement carries. */
+/**
+ * The only footer an advertisement carries. WhatsApp renders underscores as
+ * italics, so the notice reads as a small footer rather than part of the offer.
+ */
 export const AUTOMATED_NOTICE = '_This is an automated message._';
+
+/** Small gap between the separate messages of one advertisement. */
+const PART_GAP_MS = 1200;
 
 export function digits(value) {
   return String(value || '').replace(/\D/g, '');
@@ -37,25 +43,31 @@ export function mediaUrl(ad) {
   return `${appBaseUrl()}/api/media/${ad.object_key.split('/').map(encodeURIComponent).join('/')}`;
 }
 
+function withNotice(text) {
+  return `${String(text).trim()}\n\n${AUTOMATED_NOTICE}`.slice(0, 4096);
+}
+
 /**
- * The advertisement caption. WhatsApp has no SMS page limit, so the real
- * description travels with the image instead of a truncated summary.
+ * One advertisement is several separate messages, never one clumped block:
+ * the advertisement itself first, then the website address, then the WhatsApp
+ * contact. Every one of them closes with the automated-message notice.
  */
-export function buildCaption(ad) {
-  const parts = [`*${ad.title || 'Advertisement'}*`];
-  if (ad.description) parts.push(ad.description);
-  const contact = [];
+export function buildAdvertisement(ad) {
+  const parts = [];
+  const headline = [`*${ad.title || 'Advertisement'}*`];
+  if (ad.description) headline.push(String(ad.description).trim());
+  headline.push(publicAdUrl(ad));
+  parts.push(headline.join('\n\n'));
+
   if (ad.website_url) {
     const website = String(ad.website_url).trim();
-    contact.push(`Website - ${/^https?:\/\//i.test(website) ? website : `https://${website}`}`);
+    parts.push(`Website - ${/^https?:\/\//i.test(website) ? website : `https://${website}`}`);
   }
+
   const number = digits(ad.whatsapp_number || ad.contact_phone);
-  if (number) contact.push(`Phone - +${number}`);
-  if (contact.length) parts.push(contact.join('\n'));
-  parts.push(publicAdUrl(ad));
-  // Italic in WhatsApp, so the notice reads as a footer rather than the offer.
-  parts.push(AUTOMATED_NOTICE);
-  return parts.join('\n\n').slice(0, 4096);
+  if (number) parts.push(`Phone - +${number}`);
+
+  return parts.map(withNotice);
 }
 
 async function download(url) {
@@ -71,9 +83,10 @@ let logoBytes = null;
 let logoRetryAt = 0;
 
 /**
- * The company logo, fetched once from its hosted (R2) URL. A logo problem must
- * never stop an advertisement: the send continues without it and the download
- * is retried later.
+ * The company logo, fetched once from its hosted (R2) URL. It brands the
+ * message a newly linked worker receives; advertisements themselves never
+ * carry it. A logo problem must never stop a message: the send continues
+ * without it and the download is retried later.
  */
 async function brandLogo() {
   if (logoBytes) return logoBytes;
@@ -88,63 +101,85 @@ async function brandLogo() {
   }
 }
 
-/** Sends the brand mark after the advertisement. Best effort, never retried. */
-async function sendBrandLogo(sock, jid) {
-  const logo = await brandLogo();
-  if (!logo) return;
-  try {
-    await sock.sendMessage(jid, { image: logo, mimetype: 'image/png' });
-  } catch (error) {
-    // The advertisement already arrived; a missing logo is not a failed send.
-    console.warn('[quick-ads] company logo delivery failed:', error?.message || error);
-  }
+function pause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Sends the advertisement from one connected account. */
+/**
+ * Sends the advertisement from one connected account.
+ *
+ * The creative (when there is one) carries the first message; the website and
+ * the WhatsApp contact follow as their own messages. The first message is
+ * returned because its WhatsApp id is the delivery record.
+ */
 export async function sendAdvertisement(sock, ad) {
   const jid = recipientJid(ad.phone);
-  const caption = buildCaption(ad);
+  const parts = buildAdvertisement(ad);
   const url = mediaUrl(ad);
+
+  let first = null;
+  let remaining = parts.slice(1);
 
   if (url) {
     try {
       const buffer = await download(url);
       const mime = String(ad.mime_type || '').split(';')[0].toLowerCase();
-      const sent = IMAGE_MIMES.has(mime) || (!mime && ad.kind === 'image')
+      const image = IMAGE_MIMES.has(mime) || (!mime && ad.kind === 'image');
+      first = image
         ? await sock.sendMessage(jid, {
             image: buffer,
-            caption,
+            caption: parts[0],
             mimetype: mime === 'image/jpg' ? 'image/jpeg' : mime || 'image/jpeg',
           })
         : await sock.sendMessage(jid, {
             document: buffer,
             mimetype: mime || 'application/octet-stream',
             fileName: `advertisement-${ad.id.slice(0, 8)}`,
-            caption,
+            caption: parts[0],
           });
-      // The advertisement has its own picture, so the company logo follows it.
-      await sendBrandLogo(sock, jid);
-      return sent;
     } catch (error) {
       // A media problem must not lose the advertisement: the text still goes.
       console.warn('[quick-ads] image delivery failed, sending text only:', error?.message || error);
     }
   }
 
-  // No advertisement picture: the logo itself carries the message.
+  if (!first) {
+    first = await sock.sendMessage(jid, { text: parts[0] });
+    remaining = parts.slice(1);
+  }
+
+  // Separate messages, in order, each one its own bubble.
+  for (const part of remaining) {
+    await pause(PART_GAP_MS);
+    try {
+      await sock.sendMessage(jid, { text: part });
+    } catch (error) {
+      // The advertisement is already delivered by the first message.
+      console.warn('[quick-ads] advertisement detail failed:', error?.message || error);
+    }
+  }
+
+  return first;
+}
+
+/**
+ * The message a newly linked number receives. This is the one message that
+ * carries the company logo; it is never an advertisement.
+ */
+export async function sendBrandedMessage(sock, phone, text) {
+  const jid = recipientJid(phone);
   const logo = await brandLogo();
   if (logo) {
     try {
-      return await sock.sendMessage(jid, { image: logo, mimetype: 'image/png', caption });
+      return await sock.sendMessage(jid, { image: logo, mimetype: 'image/png', caption: text });
     } catch (error) {
       console.warn('[quick-ads] logo delivery failed, sending text only:', error?.message || error);
     }
   }
-
-  return sock.sendMessage(jid, { text: caption });
+  return sock.sendMessage(jid, { text });
 }
 
-/** Welcome / consent acknowledgement. Never an advertisement. */
+/** Plain system reply (opt-in/opt-out acknowledgements). Never an advertisement. */
 export async function sendSystemMessage(sock, phone, text) {
   return sock.sendMessage(recipientJid(phone), { text });
 }
