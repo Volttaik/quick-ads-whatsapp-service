@@ -97,6 +97,9 @@ type Overview = {
     rewardPerMessageKobo: number;
     minimumWithdrawalKobo: number;
     messagingPaused: boolean;
+    /** Hours an account waits before it may send the same campaign again. */
+    windowHours: number;
+    activeAdvertisements: number;
   };
 };
 
@@ -279,6 +282,14 @@ export default function WorkerDashboard() {
             <StatTile icon={<Smartphone />} label="Connected" value={linkedCount} />
             <StatTile icon={<MessageSquare />} label="Deliveries" value={data?.totals.delivered ?? 0} />
           </div>
+
+          <p className="text-xs text-default-500">
+            Each account sends one message per advertisement every {data?.settings?.windowHours ?? 6} hours
+            {data?.settings?.activeAdvertisements
+              ? ` · ${data.settings.activeAdvertisements} campaign${data.settings.activeAdvertisements === 1 ? '' : 's'} waiting`
+              : ''}
+            .
+          </p>
 
           {/* Linking: phone number first, then the two supported methods. */}
           <section className="rounded-large border border-default-200 bg-content1 p-4">

@@ -53,14 +53,17 @@ export class AccountSession {
      * Pairing-code linking.
      *
      * When the worker chooses the pairing-code method, the account row carries
-     * the phone number to link. WhatsApp hands back an eight-character code\n     * that the worker types on the phone instead of scanning a QR image. The
-     * request is made once per session attempt, and only while the credentials\n     * are not registered yet.
+     * the phone number to link. WhatsApp hands back an eight-character code
+     * that the worker types on the phone instead of scanning a QR image. The
+     * request is made once per session attempt, and only while the credentials
+     * are not registered yet.
      */
     if (this.account?.pairing_method === 'pairing' && this.account?.pairing_phone && !state.creds?.registered) {
       try {
         const code = await socket.requestPairingCode(String(this.account.pairing_phone).replace(/\D/g, ''));
         if (code) void this.handlers.onPairingCode?.(code);
-        // A pairing code replaces the QR image for this account.\n        this.skipQr = true;
+        // A pairing code replaces the QR image for this account.
+        this.skipQr = true;
       } catch (error) {
         void this.handlers.onPairingError?.(
           String(error?.message || error).slice(0, 240),

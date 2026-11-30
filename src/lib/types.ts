@@ -83,6 +83,11 @@ export type AdCampaign = {
   nextBatchAt?: string | null;
   /** Rough seconds to finish the remaining target at one batch per minute. */
   estimatedRemainingSeconds?: number;
+  /**
+   * Honest finish date at the current fleet and pacing window. It moves
+   * earlier as workers connect and later when the fleet is busy.
+   */
+  projectedFinishAt?: string | null;
 };
 
 export type CampaignRecipient = {

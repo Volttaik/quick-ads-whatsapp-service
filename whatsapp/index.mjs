@@ -2,7 +2,8 @@ import { AccountSession, closeReason, inboundText } from './session.mjs';
 import { applyReceipt } from './ledger.mjs';
 import { ensureSchema } from './migrate.mjs';
 import { all, dayKey, isoNow, one, run, settings } from './db.mjs';
-import { recipientJid, sendAdvertisement, sendSystemMessage } from './sender.mjs';
+import { recipientJid, sendAdvertisement, sendSystemMessage, appBaseUrl } from './sender.mjs';
+import { windowHours } from './pacing.mjs';
 
 /**
  * Quick Ads WhatsApp delivery runtime (Baileys).
@@ -64,6 +65,10 @@ async function saveOpen(accountId, userJid) {
        appearances = platform_contacts.appearances + 1,
        updated_at = excluded.updated_at`,
     [crypto.randomUUID(), isoNow(), isoNow(), isoNow(), isoNow(), accountId],
+  );
+  // The number that just connected gets its welcome message, once.
+  void sendPendingWelcome(accountId).catch((error) =>
+    log('welcome message failed:', error?.message || error),
   );
   log(`account ${accountId} connected as +${phone}`);
 }
@@ -215,8 +220,7 @@ async function assignGroups(accounts, groups) {
  * in-flight messages releases its cohort, and that cohort then picks up the next
  * waiting advertisement — in order, one campaign at a time.
  */
-async function syncDispatchAssignments(groups) {
-  const cohortCount = Math.min(5, Math.max(1, Number(groups) || 1));
+async function syncDispatchAssignments(maxCohorts, fleetSize) {
   const ads = await all(
     `SELECT d.advertisement_id AS id
        FROM delivery_messages d
@@ -232,6 +236,18 @@ async function syncDispatchAssignments(groups) {
       ORDER BY MIN(d.created_at) ASC`,
   );
   const withWork = new Set(ads.map((row) => row.id));
+  // One group of workers per waiting advertisement, up to the configured
+  // maximum and never more groups than accounts. One campaign therefore uses
+  // the whole fleet, while several campaigns move forward side by side.
+  const cohortCount = Math.max(
+    1,
+    Math.min(
+      5,
+      Number(maxCohorts) || 5,
+      ads.length || 1,
+      Math.max(1, Number(fleetSize) || 1),
+    ),
+  );
 
   const stored = await all('SELECT cohort, advertisement_id FROM dispatch_assignments');
   const taken = new Set();
@@ -272,7 +288,7 @@ async function syncDispatchAssignments(groups) {
     laneByCohort.set(cohort, ad.id);
   }
 
-  return { cohortCount, laneByCohort };
+  return { cohortCount, laneByCohort, activeAdvertisements: ads.length };
 }
 
 /**
@@ -289,13 +305,90 @@ async function releaseAffiliateCommission(advertisementId) {
   ).catch((error) => log('affiliate release failed:', error?.message || error));
 }
 
+/** The shortest gap between any two WhatsApp sends from one account. */
+const MIN_SEND_GAP_MS = 3 * 60_000;
+/** A failed welcome waits before it is tried again, so retries never spin. */
+const welcomeRetry = new Map();
+
 /**
- * Spacing between two messages from the same account. Two messages a day are
- * one in the morning and one about twelve hours later, never back to back.
+ * Sends the welcome message, with the worker's affiliate link, to a number the
+ * moment it is linked. The row is claimed first, so a reconnect or a restart
+ * can never send it twice.
  */
-function sendGapMs(dailyMessageMode) {
-  const perDay = Math.max(1, Number(dailyMessageMode) || 1);
-  return Math.max(60 * 60_000, Math.floor((24 * 60 * 60_000) / perDay) - 60 * 60_000);
+async function sendPendingWelcome(accountId) {
+  const retryAt = welcomeRetry.get(accountId) || 0;
+  if (retryAt > Date.now()) return;
+  const claimed = await run(
+    `UPDATE whatsapp_accounts SET welcome_sent_at = ?
+      WHERE id = ? AND status = 'connected' AND welcome_sent_at IS NULL`,
+    [isoNow(), accountId],
+  );
+  if (Number(claimed.rowsAffected) !== 1) return;
+
+  const session = sessions.get(accountId);
+  const account = await one(
+    'SELECT id, worker_id, phone_number FROM whatsapp_accounts WHERE id = ?',
+    [accountId],
+  );
+  if (!account?.phone_number || !session?.isReady()) {
+    await run('UPDATE whatsapp_accounts SET welcome_sent_at = NULL WHERE id = ?', [accountId]);
+    return;
+  }
+
+  try {
+    const link = await affiliateLinkFor(account.worker_id);
+    const cfg = await settings();
+    const reward = `₦${Math.round((Number(cfg.rewardKobo) || 0) / 100).toLocaleString('en-NG')}`;
+    const text = [
+      'Welcome to Quick Ads 👋',
+      '',
+      `This number is now connected and ready to deliver advertisements. You earn ${reward} for every confirmed delivery.`,
+      '',
+      'Your affiliate link:',
+      link,
+      '',
+      "Share it with business owners. Every customer who joins with it and runs an advertisement earns you a share of what they spend, for as long as they keep advertising.",
+      '',
+      'Reply STOP at any time to stop receiving campaign messages.',
+    ].join('\n');
+    await sendSystemMessage(session, account.phone_number, text);
+    welcomeRetry.delete(accountId);
+    log(`account ${accountId} welcomed on +${account.phone_number}`);
+  } catch (error) {
+    welcomeRetry.set(accountId, Date.now() + 5 * 60_000);
+    await run('UPDATE whatsapp_accounts SET welcome_sent_at = NULL WHERE id = ?', [accountId]).catch(
+      () => undefined,
+    );
+    throw error;
+  }
+}
+
+const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+
+/** The worker's affiliate link, creating their code the first time it is needed. */
+async function affiliateLinkFor(workerId) {
+  const current = await one('SELECT referral_code FROM users WHERE id = ?', [workerId]);
+  let code = String(current?.referral_code || '').trim();
+  for (let attempt = 0; !code && attempt < 4; attempt += 1) {
+    let candidate = '';
+    for (let index = 0; index < 8; index += 1) {
+      candidate += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+    }
+    try {
+      await run(
+        `UPDATE users SET referral_code = ?, updated_at = ?
+          WHERE id = ? AND (referral_code IS NULL OR referral_code = '')`,
+        [candidate, isoNow(), workerId],
+      );
+    } catch {
+      continue; // That code is taken; another attempt picks a fresh one.
+    }
+    const saved = await one('SELECT referral_code FROM users WHERE id = ?', [workerId]);
+    code = String(saved?.referral_code || '').trim();
+  }
+  return code
+    ? `${appBaseUrl()}/register?ref=${encodeURIComponent(code)}`
+    : `${appBaseUrl()}/register`;
 }
 
 async function lastSendAt(accountId) {
@@ -360,22 +453,12 @@ async function syncSessions() {
   }
 }
 
-async function sentToday(accountId) {
-  const row = await one(
-    `SELECT COUNT(*) AS total FROM delivery_messages
-      WHERE worker_account_id = ? AND day_key = ?
-        AND status NOT IN ('queued','rejected','skipped','duplicate')`,
-    [accountId, dayKey()],
-  );
-  return Number(row?.total) || 0;
-}
-
 /**
  * Claims the oldest eligible message for the cohort's advertisement. There is
  * no fleet-wide fallback: a cohort only ever sends for the campaign it owns, so
  * recipients of one advertisement are never interleaved with another mid-cycle.
  */
-async function claim(account, maxAttempts, advertisementId) {
+async function claim(account, maxAttempts, advertisementId, cooldownCutoff) {
   const now = isoNow();
   const laneClause = advertisementId ? ' AND d.advertisement_id = ?' : '';
   const candidate = await one(
@@ -384,7 +467,15 @@ async function claim(account, maxAttempts, advertisementId) {
        JOIN advertisements a ON a.id = d.advertisement_id
       WHERE d.channel = 'whatsapp' AND d.status = 'queued'
         AND d.attempts < ?
-        AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)${laneClause}
+        AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)
+        -- One message per advertisement per account inside the window.
+        AND NOT EXISTS (
+          SELECT 1 FROM delivery_messages s
+           WHERE s.worker_account_id = ?
+             AND s.advertisement_id = d.advertisement_id
+             AND s.status IN ('submitted','accepted','delivered','unknown')
+             AND COALESCE(s.submitted_at, s.last_attempt_at) >= ?
+        )${laneClause}
         AND a.paused_at IS NULL AND a.archived_at IS NULL
         AND EXISTS (
           SELECT 1 FROM advertisement_orders o
@@ -392,7 +483,9 @@ async function claim(account, maxAttempts, advertisementId) {
              AND o.status = 'successful' AND o.campaign_status = 'active'
         )
       ORDER BY d.created_at ASC LIMIT 1`,
-    advertisementId ? [maxAttempts, now, advertisementId] : [maxAttempts, now],
+    advertisementId
+      ? [maxAttempts, now, account.id, cooldownCutoff, advertisementId]
+      : [maxAttempts, now, account.id, cooldownCutoff],
   );
   if (!candidate) return null;
   const claimed = await run(
@@ -494,29 +587,48 @@ async function drainQueue() {
     const cfg = await settings();
     if (cfg.paused) return;
     const accounts = await connectedAccounts();
-    await assignGroups(accounts, cfg.dispatchGroups);
-    const { cohortCount, laneByCohort } = await syncDispatchAssignments(cfg.dispatchGroups);
-    const gap = sendGapMs(cfg.dailyMessageMode);
+    const { cohortCount, laneByCohort, activeAdvertisements } = await syncDispatchAssignments(
+      cfg.dispatchGroups,
+      accounts.length,
+    );
+    await assignGroups(accounts, cohortCount);
+    // One message per advertisement per account inside this window. It is six
+    // hours while the fleet is free and twelve when more advertisements share
+    // the same workers.
+    const cutoff = new Date(
+      Date.now() - windowHours(activeAdvertisements, cohortCount) * 3_600_000,
+    ).toISOString();
+
+    // A number linked a moment ago is welcomed as soon as it can send.
+    const awaitingWelcome = await all(
+      `SELECT id FROM whatsapp_accounts
+        WHERE status = 'connected' AND welcome_sent_at IS NULL LIMIT 5`,
+    );
+    for (const row of awaitingWelcome) {
+      if (!sessions.get(row.id)?.isReady()) continue;
+      // A failed welcome must never hold up the delivery loop for the fleet.
+      await sendPendingWelcome(row.id).catch((error) =>
+        log('welcome message failed:', error?.message || error),
+      );
+    }
 
     for (const account of accounts) {
       const session = sessions.get(account.id);
       if (!session?.isReady()) continue;
-      // The daily allocation is a hard ceiling per connected account.
-      if ((await sentToday(account.id)) >= cfg.dailyMessageMode) continue;
-      // The second message waits for the next window instead of following the
-      // first one immediately, which is what keeps accounts available all day.
-      if (Date.now() - (await lastSendAt(account.id)) < gap) continue;
+      // Never two WhatsApp sends back to back from one number.
+      if (Date.now() - (await lastSendAt(account.id)) < MIN_SEND_GAP_MS) continue;
 
-      // A cohort sends only for the advertisement it owns until that campaign
-      // has nothing left to send. If its lane is momentarily empty the account
-      // waits for the next window instead of jumping into another campaign.
+      // A group works the advertisement it owns first. When that campaign has
+      // nobody left inside the window, the account helps another waiting
+      // campaign instead of standing idle, so every worker always works.
       const cohort = Math.min(
         Math.max(1, Number(account.dispatch_group) || 1),
         cohortCount,
       );
-      const lane = laneByCohort.get(cohort);
-      if (!lane) continue;
-      const job = await claim(account, cfg.maxAttempts, lane);
+      const lane = laneByCohort.get(cohort) || null;
+      const job =
+        (lane ? await claim(account, cfg.maxAttempts, lane, cutoff) : null) ||
+        (await claim(account, cfg.maxAttempts, null, cutoff));
       if (!job) continue;
       await deliver(account, job, cfg);
     }

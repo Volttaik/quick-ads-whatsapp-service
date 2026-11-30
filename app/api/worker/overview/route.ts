@@ -11,6 +11,7 @@ import {
 } from '@/lib/db/workers';
 import { maskPhone } from '@/lib/phone';
 import { affiliateSummary } from '@/lib/db/affiliates';
+import { fleetCapacity } from '@/lib/db/capacity';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -53,6 +54,10 @@ export async function GET(_request: NextRequest) {
       affiliateSummary(user.id),
     ]);
 
+    // One message per advertisement per account inside this window, so the
+    // dashboard can tell the worker exactly how their phone is paced.
+    const capacity = await fleetCapacity(settings.dispatchGroups);
+
     const accountsWithQr = await Promise.all(
       accounts.map(async (account) => ({
         ...account,
@@ -75,6 +80,8 @@ export async function GET(_request: NextRequest) {
         rewardPerMessageKobo: settings.rewardPerMessageKobo,
         minimumWithdrawalKobo: settings.minimumWithdrawalKobo,
         messagingPaused: settings.messagingPaused,
+        windowHours: capacity.windowHours,
+        activeAdvertisements: capacity.activeAdvertisements,
       },
       deliveries: deliveries.map((row) => ({
         status: row.status,

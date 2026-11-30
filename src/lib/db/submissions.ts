@@ -5,6 +5,7 @@ import { all, isoNow, one, run } from '@/lib/db/client';
 import { createNotification } from '@/lib/db/notifications';
 import { expireEndedCampaigns, recordCampaignEvent, utcDayKey } from '@/lib/db/campaigns';
 import { getPlatformSettings } from '@/lib/db/platform-settings';
+import { syncCampaignWindows } from '@/lib/db/capacity';
 import { enqueueRecipients, eligibleAudienceSize } from '@/lib/db/whatsapp-audience';
 import type { SubmissionStatus, SubmissionSummary } from '@/lib/types';
 
@@ -243,6 +244,10 @@ export async function reconcileCampaigns(): Promise<{
   const settings = await getPlatformSettings();
   const now = isoNow();
   await parkStaleSends(now);
+  // Worker availability decides the finish date before a campaign is expired:
+  // a paid quantity is extended rather than cut short because the fleet was
+  // small, and the estimate moves earlier as more workers connect.
+  await syncCampaignWindows(now, settings.dispatchGroups).catch(() => undefined);
   await expireEndedCampaigns(now).catch(() => undefined);
 
   if (settings.messagingPaused) return { campaigns: 0, queued: 0, finalized: 0 };

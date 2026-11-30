@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Button, Chip, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Select, SelectItem } from '@heroui/react';
+import { Button, Chip, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
 import {
   Activity,
   AlertTriangle,
@@ -719,20 +719,12 @@ export default function AdminDashboard() {
       {section === 'settings' && (
         <div className="flex flex-col gap-4">
           <section className="rounded-large border border-default-200 bg-content1 p-4">
-            <h2 className="text-[15px] font-semibold">Delivery allocation</h2>
-            <p className="mt-0.5 text-xs text-default-500">How many advertisements each connected account sends in 24 hours.</p>
-            <Select
-              className="mt-3"
-              label="Messages per account / 24h"
-              labelPlacement="outside"
-              selectedKeys={[String(data?.settings.dailyMessageMode ?? 1)]}
-              onSelectionChange={(keys) =>
-                void call('/api/admin/settings', 'PATCH', { dailyMessageMode: Number(Array.from(keys)[0]) }, 'Daily allocation updated.')
-              }
-            >
-              <SelectItem key="1">1 message per account</SelectItem>
-              <SelectItem key="2">2 messages per account</SelectItem>
-            </Select>
+            <h2 className="text-[15px] font-semibold">Delivery pacing</h2>
+            <p className="mt-0.5 text-xs text-default-500">
+              Each connected account sends one message per advertisement every 6 to 12 hours. With one campaign waiting
+              the whole fleet works it in 6-hour steps; when several campaigns share the workers the window widens to
+              12 hours so every campaign keeps moving. This is automatic.
+            </p>
             <Input
               className="mt-3"
               label="Batch size"
@@ -772,14 +764,14 @@ export default function AdminDashboard() {
                 description="Share of a referred customer's ad spend."
               />
               <Input
-                label="Dispatch groups"
+                label="Maximum ad groups"
                 labelPlacement="outside"
                 type="number"
                 min={1}
                 max={5}
-                defaultValue={String(data?.settings.dispatchGroups ?? 2)}
-                onBlur={(event) => void call('/api/admin/settings', 'PATCH', { dispatchGroups: Number(event.target.value) }, 'Dispatch groups updated.')}
-                description="Cohorts that work separate waiting ads in parallel."
+                defaultValue={String(data?.settings.dispatchGroups ?? 5)}
+                onBlur={(event) => void call('/api/admin/settings', 'PATCH', { dispatchGroups: Number(event.target.value) }, 'Ad groups updated.')}
+                description="One group of workers per waiting campaign, up to this number."
               />
             </div>
           </section>

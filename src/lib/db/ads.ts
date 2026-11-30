@@ -60,6 +60,7 @@ export type AdRow = {
   duration_days?: number | null;
   starts_at?: string | null;
   ends_at?: string | null;
+  projected_finish_at?: string | null;
   campaign_status?: string | null;
   sent_today?: number | null;
   click_count?: number | null;
@@ -112,6 +113,7 @@ const AD_SELECT = `
     o.duration_days AS duration_days,
     o.starts_at AS starts_at,
     o.ends_at AS ends_at,
+    o.projected_finish_at AS projected_finish_at,
     o.campaign_status AS campaign_status,
     (SELECT COUNT(*) FROM delivery_messages d
       WHERE d.advertisement_id = a.id
@@ -204,6 +206,7 @@ export function serializeAd(row: AdRow): Ad {
         status: (row.campaign_status as CampaignStatus) || null,
         startsAt: row.starts_at || null,
         endsAt: row.ends_at || null,
+        projectedFinishAt: row.projected_finish_at || null,
         durationDays,
         targetReach,
         uniqueReached,

@@ -12,7 +12,7 @@ export type PlatformSettings = {
   maxAttempts: number;
   /** Worker share of a referred customer's advertisement payment (basis points). */
   affiliateRateBps: number;
-  /** Cohorts the connected accounts are divided into for parallel dispatch. */
+  /** Maximum groups the connected accounts are divided into (one per waiting ad). */
   dispatchGroups: number;
   updatedAt: string;
 };
@@ -37,7 +37,7 @@ const DEFAULTS: PlatformSettings = {
   batchSize: 25,
   maxAttempts: 3,
   affiliateRateBps: 5000,
-  dispatchGroups: 2,
+  dispatchGroups: 5,
   updatedAt: '',
 };
 

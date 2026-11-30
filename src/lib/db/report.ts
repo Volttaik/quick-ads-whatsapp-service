@@ -27,6 +27,7 @@ type ReportOrderRow = {
   duration_days: number | null;
   starts_at: string | null;
   ends_at: string | null;
+  projected_finish_at: string | null;
   campaign_status: string | null;
   paid_at: string | null;
   status: string | null;
@@ -164,7 +165,7 @@ export async function getCampaignReport(input: {
 }): Promise<CampaignReport> {
   const order = await one<ReportOrderRow>(
     `SELECT o.package_name, o.target_reach, o.daily_delivery_allowance,
-            o.duration_days, o.starts_at, o.ends_at,
+            o.duration_days, o.starts_at, o.ends_at, o.projected_finish_at,
             o.campaign_status, o.paid_at, o.status,
             a.created_at, s.submitted_at, s.available_at,
             s.batch_number, s.last_batch_at,
@@ -356,6 +357,7 @@ export async function getCampaignReport(input: {
     status,
     startsAt: order.starts_at,
     endsAt: order.ends_at,
+    projectedFinishAt: order.projected_finish_at || null,
     durationDays,
     targetReach: target,
     uniqueReached: reached,
