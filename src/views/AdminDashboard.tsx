@@ -148,8 +148,9 @@ export default function AdminDashboard() {
       const payload = (await response.json()) as Overview & { error?: string };
       if (!response.ok) throw new Error(payload.error || 'Could not load the administration dashboard.');
       setData(payload);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not load the administration dashboard.');
+    } catch {
+      // Transient failures are retried by the existing load; never surface a
+      // "fail to fetch" toast here.
     } finally {
       setLoading(false);
     }

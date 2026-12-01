@@ -140,8 +140,9 @@ export default function WorkerDashboard() {
       const payload = (await response.json()) as Overview & { error?: string };
       if (!response.ok) throw new Error(payload.error || 'Could not load your dashboard.');
       setData(payload);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not load your dashboard.');
+    } catch {
+      // Transient failures are retried by the poll below; never surface a
+      // "fail to fetch" toast here.
     } finally {
       setLoading(false);
     }

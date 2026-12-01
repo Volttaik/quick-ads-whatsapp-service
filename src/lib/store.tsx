@@ -139,12 +139,21 @@ export function StoreProvider({ initialUser, children }: { initialUser: Profile;
               ? adData.reason.message
               : 'Could not load your advertisements.'
             : '';
-        setLoadError(adsError);
+        // A transient "fail to fetch" must never be shown to the user: the
+        // website polls and updates its data on its own. Only a real server
+        // error is surfaced; a network failure is retried silently.
+        const isNetworkError = /fetch|network|abort|timeout/i.test(adsError);
+        if (isNetworkError) {
+          setLoadError('');
+          setTimeout(() => {
+            void refresh();
+          }, 5000);
+        } else {
+          setLoadError(adsError);
+        }
 
         if (authExpired) {
           router.replace('/login');
-        } else if (adsError) {
-          toast.error(adsError);
         }
       } catch (error) {
         // The helper handles its own errors, but never leave `loading` true.
@@ -163,6 +172,20 @@ export function StoreProvider({ initialUser, children }: { initialUser: Profile;
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  // The website updates its own data: poll quietly and refresh when the user
+  // comes back to the tab, so a transient "fail to fetch" is never shown.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = setInterval(() => void refresh(), 30_000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      clearInterval(timer);
+    };
   }, [refresh]);
 
   // The tour is driven by the account preference, not this browser: it opens

@@ -421,14 +421,13 @@ async function sendPendingWelcome(accountId) {
   try {
     const link = await affiliateLinkFor(account.worker_id);
     const cfg = await settings();
-    const reward = `₦${Math.round((Number(cfg.rewardKobo) || 0) / 100).toLocaleString('en-NG')}`;
     // The exact affiliate share, not "a share": the worker is told what they earn.
     const percent = Math.round((Number(cfg.affiliateRateBps) || 0) / 100);
     const share = percent > 0 ? `${percent}% of what they spend` : 'a share of what they spend';
     const text = [
       'Welcome to Quick Ads 👋',
       '',
-      `This number is linked and will deliver advertisements for local businesses. You earn ${reward} for every delivery WhatsApp confirms.`,
+      'This number is linked and will deliver advertisements for local businesses.',
       '',
       'Keep this phone online with WhatsApp installed. Messages only go out while it stays connected.',
       '',
