@@ -53,5 +53,7 @@ export async function settings() {
     maxAttempts: Number(row?.max_attempts) || 3,
     // Cohorts the fleet is split into so several advertisements move at once.
     dispatchGroups: Math.min(5, Math.max(1, Number(row?.dispatch_groups) || 1)),
+    // The worker's share of a referred customer's advertisement payment.
+    affiliateRateBps: Math.min(10_000, Math.max(0, Number(row?.affiliate_rate_bps ?? 5000))),
   };
 }

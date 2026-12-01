@@ -422,6 +422,9 @@ async function sendPendingWelcome(accountId) {
     const link = await affiliateLinkFor(account.worker_id);
     const cfg = await settings();
     const reward = `₦${Math.round((Number(cfg.rewardKobo) || 0) / 100).toLocaleString('en-NG')}`;
+    // The exact affiliate share, not "a share": the worker is told what they earn.
+    const percent = Math.round((Number(cfg.affiliateRateBps) || 0) / 100);
+    const share = percent > 0 ? `${percent}% of what they spend` : 'a share of what they spend';
     const text = [
       'Welcome to Quick Ads 👋',
       '',
@@ -432,7 +435,7 @@ async function sendPendingWelcome(accountId) {
       'Your affiliate link:',
       link,
       '',
-      'Share it with business owners. When someone joins with your link and runs an advertisement, you earn a share of what they spend, every time they advertise.',
+      `Share it with business owners. When someone joins with your link and runs an advertisement, you earn ${share}, every time they advertise.`,
       '',
       'Your dashboard shows every delivery, your balance and your withdrawals.',
     ].join('\n');

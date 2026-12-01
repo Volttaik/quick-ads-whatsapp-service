@@ -362,23 +362,14 @@ export default function WorkerDashboard() {
             .
           </p>
 
-          {/* Linking: one phone number, one action. */}
+          {/* Linking: the number first, then both ways of connecting it, so a
+              QR code and a phone number connection live in the same panel. */}
           <section className="rounded-large border border-default-200 bg-content1 p-4">
             <h2 className="text-[15px] font-semibold">Link a WhatsApp account</h2>
             <p className="mt-0.5 text-xs text-default-500">
-              Open WhatsApp on the phone you want to deliver from and scan the code.
+              Open WhatsApp on the phone you want to deliver from and scan the QR code, or connect that number with a
+              pairing code.
             </p>
-            <Button
-              fullWidth
-              className="mt-3"
-              color="primary"
-              isLoading={connecting && method === 'qr'}
-              isDisabled={connecting}
-              startContent={!(connecting && method === 'qr') ? <QrCode className="h-4 w-4" /> : undefined}
-              onPress={() => void startLink('qr')}
-            >
-              Show a QR code
-            </Button>
             <Input
               className="mt-3"
               label="WhatsApp number"
@@ -388,20 +379,28 @@ export default function WorkerDashboard() {
               value={phone}
               onValueChange={setPhone}
               startContent={<Smartphone className="h-4 w-4 text-default-400" />}
-              description="Only needed for a pairing code. The number appears by itself once a QR code is scanned."
+              description="With the country code: 0803… or 234803… . The number stays on screen while it links."
             />
-            <Button
-              fullWidth
-              size="sm"
-              className="mt-2"
-              variant="light"
-              isLoading={connecting && method === 'pairing'}
-              isDisabled={connecting}
-              startContent={!(connecting && method === 'pairing') ? <KeyRound className="h-4 w-4" /> : undefined}
-              onPress={() => void startLink('pairing')}
-            >
-              Get a pairing code instead
-            </Button>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <Button
+                color="primary"
+                isLoading={connecting && method === 'qr'}
+                isDisabled={connecting}
+                startContent={!(connecting && method === 'qr') ? <QrCode className="h-4 w-4" /> : undefined}
+                onPress={() => void startLink('qr')}
+              >
+                QR code
+              </Button>
+              <Button
+                variant="flat"
+                isLoading={connecting && method === 'pairing'}
+                isDisabled={connecting}
+                startContent={!(connecting && method === 'pairing') ? <KeyRound className="h-4 w-4" /> : undefined}
+                onPress={() => void startLink('pairing')}
+              >
+                Pairing code
+              </Button>
+            </div>
           </section>
 
           {/* The live linking panel. It stays on screen while WhatsApp reopens
