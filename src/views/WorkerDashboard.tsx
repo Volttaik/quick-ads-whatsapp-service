@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button, Chip, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Select, SelectItem } from '@heroui/react';
 import {
@@ -178,7 +178,8 @@ export default function WorkerDashboard() {
           ? 'Pairing code requested. It appears below in a moment.'
           : 'QR code requested. It appears below in a moment.',
       );
-      setPhone('');
+      // The number stays in the field: it is the number being linked, and it
+      // must still be readable while the code is entered on the phone.
       await load();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not start the connection.');
@@ -259,7 +260,30 @@ export default function WorkerDashboard() {
 
   const accounts = data?.accounts ?? [];
   const linkedCount = accounts.filter((account) => account.status === 'connected').length;
-  const pending = useMemo(() => accounts.find((account) => account.id === pendingId) || accounts.find((account) => account.status === 'qr' || account.status === 'connecting'), [accounts, pendingId]);
+
+  // The last code seen for each account. WhatsApp reopens the socket while a
+  // number is linking, and the stored code is briefly empty between attempts;
+  // remembering it keeps the code on screen instead of flashing.
+  const rememberedCodes = useRef<Record<string, string>>({});
+  useEffect(() => {
+    for (const account of accounts) {
+      if (account.pairingCode) rememberedCodes.current[account.id] = account.pairingCode;
+      if (account.status === 'connected') delete rememberedCodes.current[account.id];
+    }
+  }, [accounts]);
+
+  const pending = useMemo(() => {
+    const chosen = accounts.find((account) => account.id === pendingId);
+    if (chosen && chosen.status !== 'connected') return chosen;
+    return (
+      accounts.find((account) => account.status === 'qr' || account.status === 'connecting') ||
+      accounts.find((account) => account.status === 'error' && account.method === 'pairing') ||
+      null
+    );
+  }, [accounts, pendingId]);
+  const shownCode = pending ? pending.pairingCode || rememberedCodes.current[pending.id] || '' : '';
+  const typedNumber = phone.replace(/\D/g, '');
+  const linkNumber = pending?.linkPhone || typedNumber || pending?.phoneNumber || '';
 
   return (
     <div className="flex flex-col gap-5">
@@ -310,82 +334,93 @@ export default function WorkerDashboard() {
             .
           </p>
 
-          {/* Linking: phone number first, then the two supported methods. */}
+          {/* Linking: one phone number, one action. */}
           <section className="rounded-large border border-default-200 bg-content1 p-4">
             <h2 className="text-[15px] font-semibold">Link a WhatsApp account</h2>
             <p className="mt-0.5 text-xs text-default-500">
-              Enter the number on the phone you want to deliver from, then choose how to link it.
+              Enter the number on the phone you want to deliver from.
             </p>
             <Input
               className="mt-3"
               label="WhatsApp number"
               labelPlacement="outside"
-              placeholder="2348012345678"
               inputMode="tel"
+              autoComplete="tel"
               value={phone}
               onValueChange={setPhone}
               startContent={<Smartphone className="h-4 w-4 text-default-400" />}
-              description="Include the country code, without a leading zero."
+              description="Include the country code, without a leading zero or plus sign."
             />
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <Button
-                color="primary"
-                isLoading={connecting && method === 'qr'}
-                isDisabled={connecting}
-                startContent={!(connecting && method === 'qr') ? <QrCode className="h-4 w-4" /> : undefined}
-                onPress={() => void startLink('qr')}
-              >
-                QR code
-              </Button>
-              <Button
-                variant="flat"
-                color="primary"
-                isLoading={connecting && method === 'pairing'}
-                isDisabled={connecting}
-                startContent={!(connecting && method === 'pairing') ? <KeyRound className="h-4 w-4" /> : undefined}
-                onPress={() => void startLink('pairing')}
-              >
-                Pairing code
-              </Button>
-            </div>
+            <Button
+              fullWidth
+              className="mt-3"
+              color="primary"
+              isLoading={connecting && method === 'pairing'}
+              isDisabled={connecting}
+              startContent={!(connecting && method === 'pairing') ? <KeyRound className="h-4 w-4" /> : undefined}
+              onPress={() => void startLink('pairing')}
+            >
+              Get pairing code
+            </Button>
+            <Button
+              fullWidth
+              size="sm"
+              className="mt-2"
+              variant="light"
+              isLoading={connecting && method === 'qr'}
+              isDisabled={connecting}
+              startContent={!(connecting && method === 'qr') ? <QrCode className="h-4 w-4" /> : undefined}
+              onPress={() => void startLink('qr')}
+            >
+              Use a QR code instead
+            </Button>
           </section>
 
-          {/* The live linking panel for the account being paired. */}
-          {pending && (pending.status === 'qr' || pending.status === 'connecting') && (
+          {/* The live linking panel. It stays on screen while WhatsApp reopens
+              the socket, so the number and the code never disappear. */}
+          {pending && pending.status !== 'connected' && (
             <section className="rounded-large border border-primary/30 bg-primary/[0.04] p-4">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">
-                  {pending.method === 'pairing' ? 'Enter this code on the phone' : 'Scan this code'}
+                <h3 className="min-w-0 truncate text-sm font-semibold">
+                  {linkNumber ? `+${linkNumber}` : 'Your WhatsApp number'}
                 </h3>
-                <Chip size="sm" variant="flat" color="warning">Waiting</Chip>
+                <Chip size="sm" variant="flat" color={pending.status === 'error' ? 'danger' : 'warning'}>
+                  {pending.status === 'error' ? 'Trying again' : 'Waiting'}
+                </Chip>
               </div>
 
               {pending.method === 'pairing' ? (
-                pending.pairingCode ? (
-                  <div className="mt-3 flex flex-col items-center gap-2">
-                    <p className="text-3xl font-semibold tracking-[0.35em] tabular-nums text-foreground">{pending.pairingCode}</p>
-                    <div className="flex items-center gap-2">
-                      <Button size="sm" variant="flat" startContent={<Copy className="h-3.5 w-3.5" />} onPress={() => void copyCode(pending.pairingCode || '')}>
-                        Copy code
-                      </Button>
-                      <Button size="sm" variant="light" isLoading={refreshing} onPress={() => void requestNewCode()}>
-                        New code
-                      </Button>
+                <>
+                  <p className="mt-1 text-xs text-default-500">
+                    Type this code in WhatsApp on that number: Linked devices → Link with phone number.
+                  </p>
+                  {shownCode ? (
+                    <div className="mt-3 flex flex-col items-center gap-2">
+                      <p className="text-3xl font-semibold tracking-[0.35em] tabular-nums text-foreground">{shownCode}</p>
+                      <div className="flex items-center gap-2">
+                        <Button size="sm" variant="flat" startContent={<Copy className="h-3.5 w-3.5" />} onPress={() => void copyCode(shownCode)}>
+                          Copy code
+                        </Button>
+                        <Button size="sm" variant="light" isLoading={refreshing} onPress={() => void requestNewCode()}>
+                          New code
+                        </Button>
+                      </div>
+                      <p className="text-center text-[11px] text-default-400">
+                        The code stays the same until the number links. Keep this page open.
+                      </p>
                     </div>
-                    <ol className="mt-1 space-y-1 text-center text-xs text-default-500">
-                      <li>Open WhatsApp on that number.</li>
-                      <li>Linked devices → Link with phone number.</li>
-                      <li>Type the code shown above. It stays the same until the number links.</li>
-                    </ol>
-                  </div>
-                ) : (
-                  <div className="mt-3 flex flex-col items-center gap-2">
-                    <p className="text-center text-xs text-default-500">Requesting a pairing code from WhatsApp…</p>
-                    <Button size="sm" variant="light" isLoading={refreshing} onPress={() => void requestNewCode()}>
-                      Ask again
-                    </Button>
-                  </div>
-                )
+                  ) : (
+                    <div className="mt-3 flex flex-col items-center gap-2">
+                      <p className="text-center text-xs text-default-500">Asking WhatsApp for your code…</p>
+                      <p className="text-center text-[11px] text-default-400">This can take up to a minute.</p>
+                    </div>
+                  )}
+                  {pending.lastError ? (
+                    <p className="mt-3 rounded-medium border border-danger-200 bg-danger-50 px-3 py-2 text-[11px] text-danger-700 dark:border-danger-900/60 dark:bg-danger-950/30 dark:text-danger-300">
+                      {pending.lastError}
+                    </p>
+                  ) : null}
+                </>
               ) : pending.qrImage ? (
                 <div className="mt-3 flex flex-col items-center gap-2">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -453,7 +488,7 @@ export default function WorkerDashboard() {
               <EmptyState
                 icon={<Smartphone />}
                 title="No WhatsApp account linked"
-                description="Enter a number above and choose QR code or pairing code to start delivering."
+                description="Enter the number above and tap Get pairing code to start delivering."
               />
             )}
           </Section>

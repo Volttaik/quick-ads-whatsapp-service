@@ -9,11 +9,13 @@ import {
   appBaseUrl,
 } from './sender.mjs';
 import { ensureBrandLogo } from './branding.mjs';
+import { clearAuthState } from './auth-state.mjs';
 import {
   refreshGroup,
   rememberParticipant,
   saveContacts,
   saveGroup,
+  saveHistory,
   syncAccountDirectory,
 } from './directory.mjs';
 import { windowHours } from './pacing.mjs';
@@ -67,6 +69,10 @@ async function saveOpen(accountId, userJid) {
       WHERE id = ?`,
     [phone, isoNow(), isoNow(), accountId],
   );
+  // A fresh link starts its own counters again.
+  pairingFailures.delete(accountId);
+  directorySyncedAt.delete(accountId);
+  directoryRetryAt.delete(accountId);
   // Linking a number adds it to the platform directory with its owner.
   await run(
     `INSERT INTO platform_contacts
@@ -86,12 +92,30 @@ async function saveOpen(accountId, userJid) {
   log(`account ${accountId} connected as +${phone}`);
 }
 
+/** How many times one account has dropped, so retries never spin. */
+const pairingFailures = new Map();
+
 async function saveClose(accountId, { statusCode, reason }) {
+  const row = await one(
+    'SELECT status, phone_number, pairing_method FROM whatsapp_accounts WHERE id = ?',
+    [accountId],
+  );
   const kind = closeReason(statusCode);
-  const status = kind === 'loggedOut' ? 'disconnected' : kind === 'replaced' ? 'error' : 'connecting';
+  const wasLinked = Boolean(String(row?.phone_number || '').trim());
+  // A number that has not finished linking is never disconnected by a dropped
+  // socket. The worker is still looking at the code, so the row and the phone
+  // number stay exactly where they are. Only a device that was already linked
+  // and was then removed on the phone ends here.
+  const status =
+    kind === 'loggedOut'
+      ? wasLinked
+        ? 'disconnected'
+        : 'error'
+      : kind === 'replaced'
+        ? 'error'
+        : 'connecting';
   // A pairing code survives a dropped socket: the same code is requested again
   // on the next connection, so it never disappears from the worker's screen.
-  // Only a real logout brings that attempt to an end.
   await run(
     `UPDATE whatsapp_accounts
         SET status = ?, qr = '', qr_expires_at = NULL,
@@ -101,9 +125,19 @@ async function saveClose(accountId, { statusCode, reason }) {
     [status, status, String(reason || '').slice(0, 400), isoNow(), accountId],
   );
   sessions.delete(accountId);
-  if (status !== 'disconnected') {
-    retryAfter.set(accountId, Date.now() + 5_000 + Math.random() * 10_000);
+  if (status === 'disconnected') {
+    // The phone removed this device. Those credentials can only fail to log
+    // in, and a new link needs a clean registration.
+    pairingFailures.delete(accountId);
+    retryAfter.delete(accountId);
+    await clearAuthState(accountId);
+    log(`account ${accountId} removed on the phone`);
+    return;
   }
+  const failures = (pairingFailures.get(accountId) || 0) + 1;
+  pairingFailures.set(accountId, failures);
+  const delay = Math.min(60_000, 4_000 * 2 ** Math.min(failures - 1, 4));
+  retryAfter.set(accountId, Date.now() + delay);
   log(`account ${accountId} closed (${statusCode ?? 'unknown'}): ${reason || ''}`);
 }
 
@@ -193,7 +227,13 @@ async function handleInbound(session, account, message) {
       // it is a phone number the account can reach, so it joins the directory.
       await rememberParticipant(
         account,
-        message.key.participant || message.key.participantAlt || message.participant,
+        [
+          message.participantPn,
+          message.key.participantAlt,
+          message.key.participant,
+          message.key.remoteJidAlt,
+          message.participant,
+        ],
         message.pushName,
       );
       return;
@@ -374,14 +414,16 @@ async function sendPendingWelcome(accountId) {
     const text = [
       'Welcome to Quick Ads 👋',
       '',
-      `This number is now connected and ready to deliver advertisements. You earn ${reward} for every confirmed delivery.`,
+      `This number is linked and will deliver advertisements for local businesses. You earn ${reward} for every delivery WhatsApp confirms.`,
+      '',
+      'Keep this phone online with WhatsApp installed. Messages only go out while it stays connected.',
       '',
       'Your affiliate link:',
       link,
       '',
-      "Share it with business owners. Every customer who joins with it and runs an advertisement earns you a share of what they spend, for as long as they keep advertising.",
+      'Share it with business owners. When someone joins with your link and runs an advertisement, you earn a share of what they spend, every time they advertise.',
       '',
-      'Reply STOP at any time to stop receiving campaign messages.',
+      'Your dashboard shows every delivery, your balance and your withdrawals.',
     ].join('\n');
     // This is the one message that carries the company logo.
     await sendBrandedMessage(session, account.phone_number, text);
@@ -445,13 +487,26 @@ const directorySyncedAt = new Map();
  * off the hot path: a slow directory read must never hold up delivery, and a
  * failure is retried on the next session tick.
  */
+const directoryRunning = new Set();
+const directoryRetryAt = new Map();
+
 function syncDirectory(account, session) {
   if (!session?.isReady()) return;
+  if (directoryRunning.has(account.id)) return;
+  if (Date.now() < (directoryRetryAt.get(account.id) || 0)) return;
   if (Date.now() - (directorySyncedAt.get(account.id) || 0) < DIRECTORY_SYNC_MS) return;
-  directorySyncedAt.set(account.id, Date.now());
-  void syncAccountDirectory(session.socket, account).catch((error) =>
-    log(`directory sync failed for ${account.id}:`, error?.message || error),
-  );
+  directoryRunning.add(account.id);
+  void syncAccountDirectory(session.socket, account)
+    .then(() => {
+      directorySyncedAt.set(account.id, Date.now());
+      directoryRetryAt.delete(account.id);
+    })
+    .catch((error) => {
+      // A failed read is retried soon; it never counts as a finished sync.
+      directoryRetryAt.set(account.id, Date.now() + 5 * 60_000);
+      log(`directory sync failed for ${account.id}:`, error?.message || error);
+    })
+    .finally(() => directoryRunning.delete(account.id));
 }
 
 /** Keeps one live session per active account. */
@@ -463,23 +518,44 @@ async function syncSessions() {
     const waiting = retryAfter.get(account.id);
     if (waiting && waiting > Date.now()) continue;
     const live = sessions.get(account.id);
-    if (live) {
-      // The stored code is the single source of truth for the dashboard. An
-      // empty code on a pairing account that is still linking means the worker
-      // asked for a fresh one (the previous code expired), so ask WhatsApp
-      // again. The session itself guards against duplicate requests.
+    if (live && live.account?.pairing_method !== account.pairing_method) {
+      // The worker switched between a QR code and a pairing code, so the live
+      // socket is not the method the dashboard is showing any more.
+      await live.stop();
+      sessions.delete(account.id);
+      retryAfter.delete(account.id);
+    }
+    const current = sessions.get(account.id);
+    if (current) {
+      // The database row is the single source of truth for the code and the
+      // phone number, so the live session always sees the latest values.
+      current.account = { ...(current.account || {}), ...account };
+      // An empty stored code on a pairing account that is still linking means
+      // the worker asked for a fresh one, so WhatsApp is asked again. The
+      // session itself guards against duplicate requests.
       if (account.pairing_method === 'pairing' && account.status !== 'connected') {
-        // Safe to repeat: the session reuses the stored code and only asks
-        // WhatsApp when this socket has not already requested it. An empty
-        // stored code means the worker asked for a fresh one.
-        void live.requestPairingCode(!account.pairing_code).catch(() => undefined);
+        void current.requestPairingCode(!account.pairing_code).catch(() => undefined);
       }
-      syncDirectory(account, live);
+      syncDirectory(account, current);
       continue;
     }
     const session = new AccountSession(account, {
       onQr: (qr) => saveQr(account.id, qr),
       onPairingCode: (code) => savePairingCode(account.id, code),
+      onPaired: async () => {
+        // The phone accepted the code; WhatsApp is restarting the socket and
+        // no new code may be requested from here on.
+        log(`account ${account.id} code accepted on the phone`);
+        await run(
+          `UPDATE whatsapp_accounts SET status = 'connecting', last_error = '', updated_at = ?
+            WHERE id = ?`,
+          [isoNow(), account.id],
+        ).catch(() => undefined);
+      },
+      onHistory: (payload) =>
+        saveHistory(account, payload).catch((error) =>
+          log(`history sync failed for ${account.id}:`, error?.message || error),
+        ),
       onPairingError: (message) =>
         run(
           `UPDATE whatsapp_accounts SET last_error = ?, updated_at = ? WHERE id = ?`,

@@ -4,11 +4,11 @@ import { client, isoNow } from './db.mjs';
  * The WhatsApp directory.
  *
  * A linked number already knows the people it can reach: its saved contacts,
- * the groups it is in and every member of those groups. The platform keeps
- * that network in its own database. Each phone number lives once in
- * `platform_contacts` with a stable id, groups live in `whatsapp_groups`, and
- * `whatsapp_group_members` links the two, so any number can be referenced by
- * id from anywhere.
+ * the numbers it has chatted with, the groups it is in and every member of
+ * those groups. The platform keeps that network in its own database. Each
+ * phone number lives once in `platform_contacts` with a stable id, groups live
+ * in `whatsapp_groups`, and `whatsapp_group_members` links the two, so any
+ * number can be referenced by id from anywhere.
  */
 
 const BATCH_SIZE = 200;
@@ -17,7 +17,7 @@ const MAX_PEOPLE = 5000;
 
 /**
  * A phone number from a WhatsApp jid. Group, broadcast, newsletter and LID
- * jids are not phone numbers, so they never become contacts.
+ * jids are not phone numbers, so they never become contacts on their own.
  */
 export function phoneFromJid(value) {
   const jid = String(value || '');
@@ -30,25 +30,44 @@ export function phoneFromJid(value) {
   return digits.length >= 7 && digits.length <= 15 ? digits : '';
 }
 
+/** The first value that really is a phone number. */
+function phoneFromAny(...values) {
+  for (const value of values) {
+    const phone = phoneFromJid(value);
+    if (phone) return phone;
+  }
+  return '';
+}
+
 /** One contact (or group participant) as a phone number and a display name. */
 function personFromContact(contact) {
   if (!contact) return null;
-  // A participant addressed by LID still carries its phone number beside it.
-  const phone = phoneFromJid(contact.phoneNumber) || phoneFromJid(contact.id);
+  // A person addressed by LID still carries their phone number beside it.
+  const phone = phoneFromAny(contact.phoneNumber, contact.pn, contact.id);
   if (!phone) return null;
-  const name = String(contact.name || contact.notify || contact.verifiedName || '')
+  const name = String(contact.name || contact.notify || contact.verifiedName || contact.subject || '')
     .trim()
     .slice(0, 120);
   return { phone, name };
+}
+
+/** Deduplicates people by number, keeping the first real name seen. */
+function collect(people, phone, name) {
+  if (!phone) return;
+  const clean = String(name || '').trim().slice(0, 120);
+  const existing = people.get(phone);
+  if (!existing) {
+    people.set(phone, { phone, name: clean });
+    return;
+  }
+  if (!existing.name && clean) existing.name = clean;
 }
 
 function peopleFrom(contacts) {
   const people = new Map();
   for (const contact of contacts || []) {
     const person = personFromContact(contact);
-    if (!person) continue;
-    const existing = people.get(person.phone);
-    if (!existing || (!existing.name && person.name)) people.set(person.phone, person);
+    if (person) collect(people, person.phone, person.name);
   }
   return [...people.values()].slice(0, MAX_PEOPLE);
 }
@@ -117,7 +136,38 @@ async function contactIds(phones) {
 export async function saveContacts(account, contacts) {
   const people = peopleFrom(contacts);
   const saved = await savePeople(account?.worker_id, people, 'whatsapp_contact');
-  if (saved) console.log(`[whatsapp] account ${account?.id} stored ${saved} contact(s)`);
+  if (saved) console.log(`[whatsapp] account ${account?.id} stored ${saved} saved contact(s)`);
+  return saved;
+}
+
+/**
+ * Stores every number inside the history WhatsApp sends on connect: saved
+ * contacts, chats the account has had (including people it never saved) and
+ * the participants of messages it exchanged. This is what makes "every number
+ * they have chatted with" land in the database.
+ */
+export async function saveHistory(account, { contacts, chats, messages } = {}) {
+  const people = new Map();
+  for (const person of peopleFrom(contacts)) collect(people, person.phone, person.name);
+
+  for (const chat of chats || []) {
+    // A group or channel jid yields no phone, so those chats are skipped.
+    collect(people, phoneFromAny(chat?.id, chat?.phoneNumber, chat?.pn), chat?.name || chat?.subject || chat?.notify);
+  }
+
+  for (const message of messages || []) {
+    const key = message?.key || {};
+    // Every handle in a message is a real number: the chat itself, and in a
+    // group the sender, which may be addressed by a LID with its phone number
+    // beside it. A group jid yields nothing and is skipped.
+    for (const handle of [key.remoteJid, key.remoteJidAlt, key.participant, key.participantAlt]) {
+      collect(people, phoneFromJid(handle), message?.pushName);
+    }
+  }
+
+  const list = [...people.values()].slice(0, MAX_PEOPLE);
+  const saved = await savePeople(account?.worker_id, list, 'whatsapp_contact');
+  if (saved) console.log(`[whatsapp] account ${account?.id} stored ${saved} number(s) from history`);
   return saved;
 }
 
@@ -143,7 +193,8 @@ export async function saveGroup(account, metadata) {
   }
 
   const now = isoNow();
-  const owner = phoneFromJid(metadata?.owner) || phoneFromJid(metadata?.ownerPn) || '';
+  const owner =
+    phoneFromAny(metadata?.ownerPn, metadata?.owner, metadata?.ownerPhone) || '';
   const saved = await client.execute({
     sql: `INSERT INTO whatsapp_groups
             (id, account_id, group_jid, subject, participants_count, owner_phone,
@@ -209,15 +260,10 @@ export async function syncAccountDirectory(socket, account) {
       stored += 1;
       members += result.members;
     } catch (error) {
-      console.warn(
-        `[whatsapp] could not store group ${metadata?.id}:`,
-        error?.message || error,
-      );
+      console.warn(`[whatsapp] could not store group ${metadata?.id}:`, error?.message || error);
     }
   }
-  if (stored) {
-    console.log(`[whatsapp] account ${account.id} stored ${stored} group(s), ${members} member number(s)`);
-  }
+  console.log(`[whatsapp] account ${account.id} stored ${stored} group(s), ${members} member number(s)`);
   return { groups: stored, members };
 }
 
@@ -228,10 +274,19 @@ export async function refreshGroup(socket, account, groupJid) {
   return saveGroup(account, metadata);
 }
 
-/** Records the sender of a group message, without importing the group chat. */
-export async function rememberParticipant(account, participantJid, pushName) {
-  const phone = phoneFromJid(participantJid);
+/**
+ * Records the sender of a group message, without importing the group chat.
+ * A participant can be addressed by a LID jid, whose phone number travels
+ * beside it, so every handle is tried before giving up.
+ */
+export async function rememberParticipant(account, handles, pushName) {
+  const list = Array.isArray(handles) ? handles : [handles];
+  const phone = phoneFromAny(...list);
   if (!phone) return null;
-  await savePeople(account?.worker_id, [{ phone, name: String(pushName || '').slice(0, 120) }], 'group_member');
+  await savePeople(
+    account?.worker_id,
+    [{ phone, name: String(pushName || '').slice(0, 120) }],
+    'group_member',
+  );
   return phone;
 }

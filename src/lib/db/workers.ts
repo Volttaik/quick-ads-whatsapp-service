@@ -54,6 +54,21 @@ type AccountRow = {
   created_at: string;
 };
 
+/**
+ * An international WhatsApp number, digits only.
+ *
+ * A Nigerian number is often typed the way the phone shows it (0803 123
+ * 4567) or with a 00 prefix. WhatsApp only accepts the full country code, so
+ * both forms are cleaned up before the number is stored or paired.
+ */
+export function normalizeWhatsappNumber(value: string) {
+  let digits = String(value || '').replace(/\D/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) digits = `234${digits.slice(1)}`;
+  if (digits.startsWith('2340')) digits = `234${digits.slice(4)}`;
+  return digits;
+}
+
 export function serializeAccount(row: AccountRow, includeQr = false): WorkerAccount {
   return {
     id: row.id,
@@ -94,9 +109,9 @@ export async function createWorkerAccount(
   input: { phone: string; method: 'qr' | 'pairing'; label?: string },
 ) {
   // An international number: 7–15 digits, never a local trunk zero.
-  const phone = String(input.phone || '').replace(/\D/g, '').replace(/^0+/, '');
+  const phone = normalizeWhatsappNumber(input.phone);
   if (phone.length < 7 || phone.length > 15) {
-    throw new ApiError(422, 'Enter the WhatsApp number with its country code, for example 2348012345678.');
+    throw new ApiError(422, 'Enter the WhatsApp number with its country code.');
   }
   const method = input.method === 'pairing' ? 'pairing' : 'qr';
   const count = await one<{ total: number }>(

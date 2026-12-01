@@ -2,11 +2,9 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
-  useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import { mkdir } from 'node:fs/promises';
-import { sessionDirectory } from './sender.mjs';
+import { isPairedCredentials, useDatabaseAuthState } from './auth-state.mjs';
 
 const silentLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'warn' });
 
@@ -30,12 +28,22 @@ export function newPairingCode() {
   return code;
 }
 
+/** Digits only, with the international prefix an E.164 jid needs. */
+export function normalizePairingPhone(value) {
+  let digits = String(value || '').replace(/\D/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  // A Nigerian local number written as 0803… is 234803… internationally.
+  if (digits.length === 11 && digits.startsWith('0')) digits = `234${digits.slice(1)}`;
+  if (digits.startsWith('2340')) digits = `234${digits.slice(4)}`;
+  return digits;
+}
+
 /**
  * One linked WhatsApp device for one worker account.
  *
- * The session credentials live in a per-account directory so a restart
- * restores the link without a new QR scan. Nothing about the session is
- * exposed to a browser.
+ * The device credentials are stored in the database, so a restart or a
+ * redeploy restores the link without a new QR scan. Nothing about the session
+ * is exposed to a browser.
  */
 export class AccountSession {
   constructor(account, handlers) {
@@ -54,6 +62,8 @@ export class AccountSession {
     this.pairingCode = '';
     /** True once WhatsApp accepted a pairing request for this socket. */
     this.pairingRequested = false;
+    /** True once the phone confirmed the code. */
+    this.paired = false;
     /** Shared in-flight pairing request, so two callers never race. */
     this.pairingRequest = null;
     this.lastPairingFailureAt = 0;
@@ -64,16 +74,23 @@ export class AccountSession {
     this.ready.catch(() => undefined);
   }
 
+  /** True when this device is actually linked to a phone. */
+  isPaired() {
+    if (this.paired) return true;
+    return isPairedCredentials(this.socket?.authState?.creds || this.credentials);
+  }
+
   async start() {
-    const { directory } = sessionDirectory(this.account.id);
-    await mkdir(directory, { recursive: true });
-    const { state, saveCreds } = await useMultiFileAuthState(directory);
+    const { state, saveCreds } = await useDatabaseAuthState(this.account.id);
+    this.credentials = state.creds;
     const { version } = await fetchLatestBaileysVersion();
 
-    // A pairing attempt that never completed leaves a provisional identity in
-    // the stored credentials. Kept, every later connection tries to log in as
-    // a device WhatsApp never confirmed and is refused ("Connection Failure").
-    if (state.creds && !state.creds.registered && state.creds.me) {
+    // An unfinished pairing attempt leaves a provisional identity in the
+    // stored credentials (the phone jid, marked with name "~"). Kept, every
+    // later connection tries to log in as a device WhatsApp never confirmed
+    // and is refused ("Connection Failure"). A *completed* pairing also keeps
+    // its identity there, so only the unfinished one is rolled back.
+    if (state.creds?.pairingCode && !isPairedCredentials(state.creds)) {
       state.creds.me = undefined;
       state.creds.pairingCode = undefined;
       await saveCreds().catch(() => undefined);
@@ -85,13 +102,19 @@ export class AccountSession {
       logger: silentLogger,
       printQRInTerminal: false,
       // WhatsApp only accepts a real browser and operating-system pair when a
-      // phone number is linked: this advertises "Chrome (Ubuntu)" (platform 1).
-      // A custom label here is sent as the companion platform display and the
-      // pairing is rejected, so the worker's code can never be used.
+      // phone number is linked: this advertises "Chrome (Ubuntu)".
       browser: Browsers.ubuntu('Chrome'),
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
+      // Each QR reference stays valid for two minutes instead of twenty
+      // seconds. A pairing code is typed by hand, so the connection must not
+      // close while the worker is still entering it.
+      qrTimeout: 120_000,
+      connectTimeoutMs: 60_000,
+      defaultQueryTimeoutMs: 60_000,
+      keepAliveIntervalMs: 20_000,
+      getMessage: async () => undefined,
     });
     this.socket = socket;
 
@@ -101,12 +124,23 @@ export class AccountSession {
     // the account row carries the phone number to link and an eight-character
     // code the worker types on the phone. The same stored code is requested
     // again on every reconnect, so it stays on screen until the number links.
-    if (this.account?.pairing_method === 'pairing' && this.account?.pairing_phone) {
+    if (
+      this.account?.pairing_method === 'pairing' &&
+      this.account?.pairing_phone &&
+      !this.isPaired()
+    ) {
       void this.requestPairingCode().catch(() => undefined);
     }
 
     socket.ev.on('connection.update', async (update) => {
-      const { connection, lastDisconnect, qr } = update;
+      const { connection, lastDisconnect, qr, isNewLogin } = update;
+      if (isNewLogin) {
+        // The phone accepted the code. WhatsApp restarts the socket now, and
+        // the stored identity must be kept so the restart logs in instead of
+        // registering again.
+        this.paired = true;
+        void this.handlers.onPaired?.();
+      }
       if (qr) {
         // The first update is the proof that the connection is live enough for
         // a pairing request, so the code is requested from here on.
@@ -120,6 +154,7 @@ export class AccountSession {
         this.markReady?.();
         this.qr = '';
         this.pairingCode = '';
+        this.paired = true;
         void this.handlers.onOpen?.(socket.user?.id);
       }
       if (connection === 'close') {
@@ -127,8 +162,9 @@ export class AccountSession {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const reason = lastDisconnect?.error?.message || 'The WhatsApp connection closed.';
         // Roll the provisional identity back so a failed attempt never leaves
-        // a session that can only fail to log in from then on.
-        if (this.account?.pairing_method === 'pairing' && !state.creds?.registered) {
+        // a session that can only fail to log in from then on. A pairing that
+        // the phone already confirmed is untouched.
+        if (!isPairedCredentials(state.creds)) {
           state.creds.me = undefined;
           state.creds.pairingCode = undefined;
           this.pairingCode = '';
@@ -164,17 +200,21 @@ export class AccountSession {
       }
     });
 
-    // The account's own directory. WhatsApp sends the saved contact list when
-    // the device connects and again whenever it changes; groups arrive with
-    // their members. Each of these feeds the shared contact directory.
+    // The account's own directory: its saved contacts, the numbers it has
+    // chatted with, the groups it is in and every member of those groups.
     socket.ev.on('contacts.upsert', (contacts) => {
       if (contacts?.length) void this.handlers.onContacts?.(contacts);
     });
     socket.ev.on('contacts.update', (contacts) => {
       if (contacts?.length) void this.handlers.onContacts?.(contacts);
     });
-    socket.ev.on('messaging-history.set', ({ contacts }) => {
-      if (contacts?.length) void this.handlers.onContacts?.(contacts);
+    socket.ev.on('messaging-history.set', (payload) => {
+      if (payload?.contacts?.length || payload?.chats?.length || payload?.messages?.length) {
+        void this.handlers.onHistory?.(payload);
+      }
+    });
+    socket.ev.on('chats.upsert', (chats) => {
+      if (chats?.length) void this.handlers.onHistory?.({ chats });
     });
     socket.ev.on('groups.upsert', (groups) => {
       if (groups?.length) void this.handlers.onGroups?.(groups);
@@ -220,7 +260,9 @@ export class AccountSession {
    * attempt backs off before asking again.
    */
   requestPairingCode(force = false) {
-    if (this.socket?.authState?.creds?.registered) return Promise.resolve('');
+    // A device that is already linked needs no code, and asking for one would
+    // overwrite the identity the pairing just wrote.
+    if (this.isPaired()) return Promise.resolve('');
     if (force) {
       this.pairingCode = '';
       this.pairingRequested = false;
@@ -228,7 +270,7 @@ export class AccountSession {
     }
     if (this.pairingCode && this.pairingRequested) return Promise.resolve(this.pairingCode);
     if (this.pairingRequest) return this.pairingRequest;
-    const phone = String(this.account?.pairing_phone || '').replace(/\D/g, '');
+    const phone = normalizePairingPhone(this.account?.pairing_phone);
     if (!phone) return Promise.reject(new Error('The account has no phone number to pair.'));
     if (Date.now() - this.lastPairingFailureAt < 20_000) return Promise.resolve('');
 
@@ -242,10 +284,13 @@ export class AccountSession {
           new Promise((_, reject) =>
             setTimeout(
               () => reject(new Error('WhatsApp did not open the connection in time.')),
-              30_000,
+              45_000,
             ),
           ),
         ]);
+        if (!this.socket?.ws?.isOpen) {
+          throw new Error('WhatsApp closed the connection before the code was requested.');
+        }
         const requested = await this.socket.requestPairingCode(phone, code);
         if (!requested) throw new Error('WhatsApp did not return a pairing code.');
         this.pairingRequested = true;
