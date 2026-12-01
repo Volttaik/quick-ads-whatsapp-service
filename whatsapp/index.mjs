@@ -1,4 +1,4 @@
-import { AccountSession, closeReason, inboundText } from './session.mjs';
+import { AccountSession, closeReason, forgetWaVersion, inboundText } from './session.mjs';
 import { applyReceipt } from './ledger.mjs';
 import { ensureSchema } from './migrate.mjs';
 import { all, dayKey, isoNow, one, run, settings } from './db.mjs';
@@ -96,6 +96,15 @@ async function saveOpen(accountId, userJid) {
 const pairingFailures = new Map();
 
 async function saveClose(accountId, { statusCode, reason }) {
+  // WhatsApp refuses a retired client version with a bare 405 before the
+  // socket is usable, which no QR and no pairing code can follow. The cached
+  // version is dropped so the retry advertises whatever the web client uses
+  // now, and the worker sees a reason instead of a silent, endless link.
+  if (statusCode === 405) forgetWaVersion();
+  const detail =
+    statusCode === 405
+      ? 'WhatsApp refused the client version (405). Retrying with the current WhatsApp Web version.'
+      : String(reason || '');
   const row = await one(
     'SELECT status, phone_number, pairing_method FROM whatsapp_accounts WHERE id = ?',
     [accountId],
@@ -122,7 +131,7 @@ async function saveClose(accountId, { statusCode, reason }) {
             pairing_code = CASE WHEN ? = 'disconnected' THEN '' ELSE pairing_code END,
             last_error = ?, updated_at = ?
       WHERE id = ?`,
-    [status, status, String(reason || '').slice(0, 400), isoNow(), accountId],
+    [status, status, detail.slice(0, 400), isoNow(), accountId],
   );
   sessions.delete(accountId);
   if (status === 'disconnected') {
@@ -138,7 +147,7 @@ async function saveClose(accountId, { statusCode, reason }) {
   pairingFailures.set(accountId, failures);
   const delay = Math.min(60_000, 4_000 * 2 ** Math.min(failures - 1, 4));
   retryAfter.set(accountId, Date.now() + delay);
-  log(`account ${accountId} closed (${statusCode ?? 'unknown'}): ${reason || ''}`);
+  log(`account ${accountId} closed (${statusCode ?? 'unknown'}): ${detail}`);
 }
 
 const STOP = /^(stop|unsubscribe|opt ?out|cancel)$/i;

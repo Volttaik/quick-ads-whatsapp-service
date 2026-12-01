@@ -2,6 +2,7 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import { isPairedCredentials, useDatabaseAuthState } from './auth-state.mjs';
@@ -26,6 +27,47 @@ export function newPairingCode() {
     code += PAIRING_ALPHABET[Math.floor(Math.random() * PAIRING_ALPHABET.length)];
   }
   return code;
+}
+
+/**
+ * The WhatsApp Web client version this device claims to be.
+ *
+ * WhatsApp retires old web clients: a stale version is dropped at the
+ * handshake with a bare `failure` (405) before the socket is usable, so no QR
+ * image and no pairing code is ever produced — the number simply never links.
+ * The version bundled with Baileys lags behind the live web client, so the
+ * current one is read from web.whatsapp.com. It is held briefly so a retry
+ * loop does not fetch it every few seconds, and a refusal clears it so the
+ * next attempt asks again.
+ */
+const VERSION_TTL_MS = 5 * 60_000;
+let cachedVersion = { value: null, at: 0 };
+
+export function forgetWaVersion() {
+  cachedVersion = { value: null, at: 0 };
+}
+
+async function resolveWaVersion() {
+  if (cachedVersion.value && Date.now() - cachedVersion.at < VERSION_TTL_MS) {
+    return cachedVersion.value;
+  }
+  let version = null;
+  try {
+    const latest = await fetchLatestWaWebVersion();
+    if (Array.isArray(latest?.version) && latest.version.length === 3) version = latest.version;
+  } catch {
+    // Offline: the bundled version below is the fallback.
+  }
+  if (!version) {
+    try {
+      const bundled = await fetchLatestBaileysVersion();
+      if (Array.isArray(bundled?.version) && bundled.version.length === 3) version = bundled.version;
+    } catch {
+      // makeWASocket has its own default when no version is given.
+    }
+  }
+  if (version) cachedVersion = { value: version, at: Date.now() };
+  return version;
 }
 
 /** Digits only, with the international prefix an E.164 jid needs. */
@@ -72,6 +114,11 @@ export class AccountSession {
       this.markReady = resolve;
     });
     this.ready.catch(() => undefined);
+    /** Resolves when the socket closes, so waiting for a code never hangs. */
+    this.closed = new Promise((resolve) => {
+      this.markClosed = resolve;
+    });
+    this.lastCloseReason = '';
   }
 
   /** True when this device is actually linked to a phone. */
@@ -83,7 +130,7 @@ export class AccountSession {
   async start() {
     const { state, saveCreds } = await useDatabaseAuthState(this.account.id);
     this.credentials = state.creds;
-    const { version } = await fetchLatestBaileysVersion();
+    const version = await resolveWaVersion();
 
     // An unfinished pairing attempt leaves a provisional identity in the
     // stored credentials (the phone jid, marked with name "~"). Kept, every
@@ -97,13 +144,14 @@ export class AccountSession {
     }
 
     const socket = makeWASocket({
-      version,
+      ...(version ? { version } : {}),
       auth: state,
       logger: silentLogger,
       printQRInTerminal: false,
-      // WhatsApp only accepts a real browser and operating-system pair when a
-      // phone number is linked: this advertises "Chrome (Ubuntu)".
-      browser: Browsers.ubuntu('Chrome'),
+      // A desktop platform, not the WEB one. WhatsApp now refuses the web
+      // platform during linking (the same 405 as a stale version), and the
+      // desktop pairing flow is the one that issues hand-typed codes.
+      browser: Browsers.macOS('Desktop'),
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
@@ -161,13 +209,15 @@ export class AccountSession {
         if (this.closing) return;
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const reason = lastDisconnect?.error?.message || 'The WhatsApp connection closed.';
+        this.lastCloseReason = reason;
+        this.markClosed?.();
         // Roll the provisional identity back so a failed attempt never leaves
         // a session that can only fail to log in from then on. A pairing that
-        // the phone already confirmed is untouched.
+        // the phone already confirmed is untouched. The code itself is kept:
+        // it is the one on the worker's screen, and WhatsApp needs it to
+        // unwrap the key bundle when the phone enters it.
         if (!isPairedCredentials(state.creds)) {
           state.creds.me = undefined;
-          state.creds.pairingCode = undefined;
-          this.pairingCode = '';
           await saveCreds().catch(() => undefined);
         }
         void this.handlers.onClose?.({ statusCode, reason });
@@ -279,8 +329,14 @@ export class AccountSession {
         // The code is stored before the request, so it is on screen while
         // WhatsApp is still opening the pairing request.
         const code = await this.ensurePairingCode();
+        // Wait for the socket to be live enough to send on. If it closes
+        // first, the real WhatsApp reason is reported instead of a timeout,
+        // so a refused client version is never mistaken for a slow network.
         await Promise.race([
           this.ready,
+          this.closed.then(() => {
+            throw new Error(this.lastCloseReason || 'The WhatsApp connection closed.');
+          }),
           new Promise((_, reject) =>
             setTimeout(
               () => reject(new Error('WhatsApp did not open the connection in time.')),
