@@ -21,6 +21,17 @@ const STATUS = { 0: 'failed', 1: 'pending', 2: 'submitted', 3: 'delivered', 4: '
  */
 const PAIRING_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
+/**
+ * How long a pairing code that was already asked for is reused.
+ *
+ * WhatsApp issues one pairing request per number and answers a second one
+ * straight away with `429 rate-overlimit`; the code then on the worker's screen
+ * is not one WhatsApp ever registered, so entering it does nothing. A fresh
+ * socket therefore keeps the code it already has instead of asking again, and
+ * only asks once the code is old enough to have expired anyway.
+ */
+const PAIRING_REUSE_MS = 2 * 60_000;
+
 export function newPairingCode() {
   let code = '';
   for (let index = 0; index < 8; index += 1) {
@@ -148,10 +159,13 @@ export class AccountSession {
       auth: state,
       logger: silentLogger,
       printQRInTerminal: false,
-      // A desktop platform, not the WEB one. WhatsApp now refuses the web
-      // platform during linking (the same 405 as a stale version), and the
-      // desktop pairing flow is the one that issues hand-typed codes.
-      browser: Browsers.macOS('Desktop'),
+      // WhatsApp Web itself, which is what a linked device is allowed to be.
+      // The version above is fetched rather than bundled, so this is not the
+      // stale client that used to be refused with 405. A "Desktop" user agent
+      // must not be used here: it is announced to WhatsApp as an ELECTRON
+      // companion, and that handshake is refused with `400 bad-request`, so no
+      // pairing code can ever be accepted.
+      browser: Browsers.ubuntu('Chrome'),
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
@@ -322,7 +336,16 @@ export class AccountSession {
     if (this.pairingRequest) return this.pairingRequest;
     const phone = normalizePairingPhone(this.account?.pairing_phone);
     if (!phone) return Promise.reject(new Error('The account has no phone number to pair.'));
-    if (Date.now() - this.lastPairingFailureAt < 20_000) return Promise.resolve('');
+    // The code from the last request is still the one WhatsApp issued, so it is
+    // kept instead of asking again (see PAIRING_REUSE_MS). Asking on every
+    // reconnect is what got the number rate-limited in the first place.
+    const storedCode = String(this.pairingCode || this.account?.pairing_code || '').trim();
+    const requestedAt = Date.parse(this.account?.pairing_requested_at || '') || 0;
+    if (!force && storedCode.length === 8 && Date.now() - requestedAt < PAIRING_REUSE_MS) {
+      this.pairingCode = storedCode;
+      return Promise.resolve(storedCode);
+    }
+    if (Date.now() - this.lastPairingFailureAt < 60_000) return Promise.resolve('');
 
     this.pairingRequest = (async () => {
       try {
@@ -351,6 +374,7 @@ export class AccountSession {
         if (!requested) throw new Error('WhatsApp did not return a pairing code.');
         this.pairingRequested = true;
         this.skipQr = true;
+        this.account = { ...(this.account || {}), pairing_requested_at: new Date().toISOString() };
         if (requested !== code) {
           this.pairingCode = requested;
           await this.handlers.onPairingCode?.(requested);

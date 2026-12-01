@@ -52,10 +52,10 @@ async function saveQr(accountId, qr) {
 async function savePairingCode(accountId, code) {
   await run(
     `UPDATE whatsapp_accounts
-        SET status = 'qr', pairing_code = ?, qr = '', qr_expires_at = NULL,
-            last_error = '', updated_at = ?
+        SET status = 'qr', pairing_code = ?, pairing_requested_at = ?, qr = '',
+            qr_expires_at = NULL, last_error = '', updated_at = ?
       WHERE id = ?`,
-    [String(code || '').toUpperCase().slice(0, 16), isoNow(), accountId],
+    [String(code || '').toUpperCase().slice(0, 16), isoNow(), isoNow(), accountId],
   );
   log(`account ${accountId} pairing code ready`);
 }
@@ -65,9 +65,10 @@ async function saveOpen(accountId, userJid) {
   await run(
     `UPDATE whatsapp_accounts
         SET status = 'connected', qr = '', qr_expires_at = NULL, pairing_code = '',
+            label = CASE WHEN TRIM(COALESCE(label, '')) = '' THEN ? ELSE label END,
             phone_number = ?, last_connected_at = ?, last_error = '', updated_at = ?
       WHERE id = ?`,
-    [phone, isoNow(), isoNow(), accountId],
+    [`WhatsApp …${phone.slice(-4)}`, phone, isoNow(), isoNow(), accountId],
   );
   // A fresh link starts its own counters again.
   pairingFailures.delete(accountId);
@@ -145,7 +146,11 @@ async function saveClose(accountId, { statusCode, reason }) {
   }
   const failures = (pairingFailures.get(accountId) || 0) + 1;
   pairingFailures.set(accountId, failures);
-  const delay = Math.min(60_000, 4_000 * 2 ** Math.min(failures - 1, 4));
+  // A connection WhatsApp terminates before it is usable is not helped by
+  // reconnecting a few seconds later: several attempts in a row would look
+  // like abuse and get the number throttled, so the retry backs off to a
+  // minute. The worker sees the reason and can start a fresh link.
+  const delay = Math.min(60_000, 8_000 * 2 ** Math.min(failures - 1, 3));
   retryAfter.set(accountId, Date.now() + delay);
   log(`account ${accountId} closed (${statusCode ?? 'unknown'}): ${detail}`);
 }
@@ -266,7 +271,7 @@ async function handleInbound(session, account, message) {
 async function connectedAccounts() {
   return all(
     `SELECT w.id, w.worker_id, w.status, w.label, w.pairing_phone, w.pairing_method,
-            w.pairing_code, w.dispatch_group
+            w.pairing_code, w.pairing_requested_at, w.dispatch_group
        FROM whatsapp_accounts w JOIN users u ON u.id = w.worker_id
       WHERE w.status <> 'disconnected' AND u.suspended_at IS NULL
       ORDER BY w.created_at ASC, w.id ASC`,

@@ -158,7 +158,14 @@ export default function WorkerDashboard() {
 
   const startLink = async (nextMethod: 'qr' | 'pairing') => {
     const digits = phone.replace(/\D/g, '');
-    if (digits.length < 7) {
+    // A QR code is scanned by the phone being linked, so the number is not
+    // typed at all. A pairing code is typed on the phone, so its number must
+    // be known before WhatsApp can issue the code.
+    if (nextMethod === 'pairing' && digits.length < 7) {
+      toast.error('Enter the number that will type the pairing code.');
+      return;
+    }
+    if (digits.length > 0 && digits.length < 7) {
       toast.error('Enter the WhatsApp number with its country code.');
       return;
     }
@@ -176,7 +183,7 @@ export default function WorkerDashboard() {
       toast.success(
         nextMethod === 'pairing'
           ? 'Pairing code requested. It appears below in a moment.'
-          : 'QR code requested. It appears below in a moment.',
+          : 'QR code ready. Scan it with the phone you are linking.',
       );
       // The number stays in the field: it is the number being linked, and it
       // must still be readable while the code is entered on the phone.
@@ -338,8 +345,19 @@ export default function WorkerDashboard() {
           <section className="rounded-large border border-default-200 bg-content1 p-4">
             <h2 className="text-[15px] font-semibold">Link a WhatsApp account</h2>
             <p className="mt-0.5 text-xs text-default-500">
-              Enter the number on the phone you want to deliver from.
+              Open WhatsApp on the phone you want to deliver from and scan the code.
             </p>
+            <Button
+              fullWidth
+              className="mt-3"
+              color="primary"
+              isLoading={connecting && method === 'qr'}
+              isDisabled={connecting}
+              startContent={!(connecting && method === 'qr') ? <QrCode className="h-4 w-4" /> : undefined}
+              onPress={() => void startLink('qr')}
+            >
+              Show a QR code
+            </Button>
             <Input
               className="mt-3"
               label="WhatsApp number"
@@ -349,30 +367,19 @@ export default function WorkerDashboard() {
               value={phone}
               onValueChange={setPhone}
               startContent={<Smartphone className="h-4 w-4 text-default-400" />}
-              description="Include the country code, without a leading zero or plus sign."
+              description="Only needed for a pairing code. The number appears by itself once a QR code is scanned."
             />
-            <Button
-              fullWidth
-              className="mt-3"
-              color="primary"
-              isLoading={connecting && method === 'pairing'}
-              isDisabled={connecting}
-              startContent={!(connecting && method === 'pairing') ? <KeyRound className="h-4 w-4" /> : undefined}
-              onPress={() => void startLink('pairing')}
-            >
-              Get pairing code
-            </Button>
             <Button
               fullWidth
               size="sm"
               className="mt-2"
               variant="light"
-              isLoading={connecting && method === 'qr'}
+              isLoading={connecting && method === 'pairing'}
               isDisabled={connecting}
-              startContent={!(connecting && method === 'qr') ? <QrCode className="h-4 w-4" /> : undefined}
-              onPress={() => void startLink('qr')}
+              startContent={!(connecting && method === 'pairing') ? <KeyRound className="h-4 w-4" /> : undefined}
+              onPress={() => void startLink('pairing')}
             >
-              Use a QR code instead
+              Get a pairing code instead
             </Button>
           </section>
 
@@ -488,7 +495,7 @@ export default function WorkerDashboard() {
               <EmptyState
                 icon={<Smartphone />}
                 title="No WhatsApp account linked"
-                description="Enter the number above and tap Get pairing code to start delivering."
+                description="Show the QR code above and scan it with WhatsApp on the phone you want to deliver from."
               />
             )}
           </Section>

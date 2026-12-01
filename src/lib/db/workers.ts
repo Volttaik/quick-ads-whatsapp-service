@@ -106,14 +106,18 @@ export async function listWorkerAccounts(workerId: string, includeQr = true) {
  */
 export async function createWorkerAccount(
   workerId: string,
-  input: { phone: string; method: 'qr' | 'pairing'; label?: string },
+  input: { phone?: string; method: 'qr' | 'pairing'; label?: string },
 ) {
+  const method = input.method === 'pairing' ? 'pairing' : 'qr';
   // An international number: 7–15 digits, never a local trunk zero.
-  const phone = normalizeWhatsappNumber(input.phone);
-  if (phone.length < 7 || phone.length > 15) {
+  const phone = normalizeWhatsappNumber(input.phone || '');
+  // A QR code is scanned with the phone itself, so the number is only learned
+  // when the device links. A pairing code is typed on the phone, so that
+  // number has to be known before the code can be issued.
+  const malformed = phone.length < 7 || phone.length > 15;
+  if (malformed && (method === 'pairing' || phone.length > 0)) {
     throw new ApiError(422, 'Enter the WhatsApp number with its country code.');
   }
-  const method = input.method === 'pairing' ? 'pairing' : 'qr';
   const count = await one<{ total: number }>(
     "SELECT COUNT(*) AS total FROM whatsapp_accounts WHERE worker_id = ? AND status <> 'disconnected'",
     [workerId],
@@ -124,12 +128,14 @@ export async function createWorkerAccount(
   const now = isoNow();
   // The same number cannot be linked twice. A number that is still linking is
   // restarted instead of refused: its pairing code may simply have expired.
-  const duplicate = await one<{ id: string; status: string }>(
-    `SELECT id, status FROM whatsapp_accounts
-      WHERE worker_id = ? AND status <> 'disconnected'
-        AND (pairing_phone = ? OR phone_number = ?)`,
-    [workerId, phone, phone],
-  );
+  const duplicate = phone
+    ? await one<{ id: string; status: string }>(
+        `SELECT id, status FROM whatsapp_accounts
+          WHERE worker_id = ? AND status <> 'disconnected'
+            AND (pairing_phone = ? OR phone_number = ?)`,
+        [workerId, phone, phone],
+      )
+    : null;
   if (duplicate) {
     if (duplicate.status === 'connected') {
       throw new ApiError(409, 'That WhatsApp number is already connected to your account.');
@@ -153,7 +159,8 @@ export async function createWorkerAccount(
     [
       id,
       workerId,
-      (input.label || '').slice(0, 80) || `WhatsApp …${phone.slice(-4)}`,
+      (input.label || '').slice(0, 80) ||
+        (phone ? `WhatsApp …${phone.slice(-4)}` : 'WhatsApp account'),
       phone,
       method,
       now,
@@ -161,7 +168,9 @@ export async function createWorkerAccount(
     ],
   );
   // The connected number joins the platform directory, whoever it belongs to.
-  await rememberContact({ phone, name: input.label || '', source: 'worker_account', userId: workerId });
+  if (phone) {
+    await rememberContact({ phone, name: input.label || '', source: 'worker_account', userId: workerId });
+  }
   const row = await one<AccountRow>('SELECT * FROM whatsapp_accounts WHERE id = ?', [id]);
   return serializeAccount(row!, true);
 }
