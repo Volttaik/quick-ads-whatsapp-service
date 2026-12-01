@@ -668,6 +668,21 @@ async function syncSessions() {
 }
 
 /**
+ * How many messages this account has already sent today (queued/submitted/
+ * accepted/delivered/unknown count). Used as a hard daily ceiling so no
+ * number ever sends more than its configured allocation per day.
+ */
+async function sentToday(accountId) {
+  const row = await one(
+    `SELECT COUNT(*) AS total FROM delivery_messages
+      WHERE worker_account_id = ? AND day_key = ?
+        AND status NOT IN ('queued','rejected','skipped','duplicate')`,
+    [accountId, dayKey()],
+  );
+  return Number(row?.total) || 0;
+}
+
+/**
  * Claims the oldest eligible message for the cohort's advertisement. There is
  * no fleet-wide fallback: a cohort only ever sends for the campaign it owns, so
  * recipients of one advertisement are never interleaved with another mid-cycle.
@@ -831,6 +846,11 @@ async function drainQueue() {
       if (!session?.isReady()) continue;
       // Never two WhatsApp sends back to back from one number.
       if (Date.now() - (await lastSendAt(account.id)) < MIN_SEND_GAP_MS) continue;
+
+      // Hard daily ceiling: an account never sends more than its configured
+      // allocation (1 or 2) per day, to protect the number's quality rating
+      // and avoid a ban. Matches the admin "messages per account / 24h" setting.
+      if ((await sentToday(account.id)) >= cfg.dailyMessageMode) continue;
 
       // A group works the advertisement it owns first. When that campaign has
       // nobody left inside the window, the account helps another waiting
