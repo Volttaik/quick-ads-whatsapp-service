@@ -6,6 +6,7 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import { isPairedCredentials, useDatabaseAuthState } from './auth-state.mjs';
+import { CODE_LIFETIME_MS, QR_LIFETIME_MS, describeClose } from './link.mjs';
 
 const silentLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'warn' });
 
@@ -30,7 +31,7 @@ const PAIRING_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
  * socket therefore keeps the code it already has instead of asking again, and
  * only asks once the code is old enough to have expired anyway.
  */
-const PAIRING_REUSE_MS = 2 * 60_000;
+const PAIRING_REUSE_MS = CODE_LIFETIME_MS;
 
 export function newPairingCode() {
   let code = '';
@@ -143,17 +144,10 @@ export class AccountSession {
     this.credentials = state.creds;
     const version = await resolveWaVersion();
 
-    // An unfinished pairing attempt leaves a provisional identity in the
-    // stored credentials (the phone jid, marked with name "~"). Kept, every
-    // later connection tries to log in as a device WhatsApp never confirmed
-    // and is refused ("Connection Failure"). A *completed* pairing also keeps
-    // its identity there, so only the unfinished one is rolled back.
-    if (state.creds?.pairingCode && !isPairedCredentials(state.creds)) {
-      state.creds.me = undefined;
-      state.creds.pairingCode = undefined;
-      await saveCreds().catch(() => undefined);
-    }
-
+    // Stored credentials are never rewritten during a link attempt. A device
+    // WhatsApp already accepted keeps working across a restart, and an
+    // abandoned attempt is cleared deliberately (`link_reset_at`), not by a
+    // guess made here — that guess is what used to break a finished link.
     const socket = makeWASocket({
       ...(version ? { version } : {}),
       auth: state,
@@ -169,10 +163,10 @@ export class AccountSession {
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
-      // Each QR reference stays valid for two minutes instead of twenty
-      // seconds. A pairing code is typed by hand, so the connection must not
-      // close while the worker is still entering it.
-      qrTimeout: 120_000,
+      // A fresh QR reference is emitted on this same socket every time one
+      // runs out, so the image is replaced instead of the panel going blank.
+      // A pairing code is typed by hand, so the socket must outlive it.
+      qrTimeout: QR_LIFETIME_MS,
       connectTimeoutMs: 60_000,
       defaultQueryTimeoutMs: 60_000,
       keepAliveIntervalMs: 20_000,
@@ -225,16 +219,13 @@ export class AccountSession {
         const reason = lastDisconnect?.error?.message || 'The WhatsApp connection closed.';
         this.lastCloseReason = reason;
         this.markClosed?.();
-        // Roll the provisional identity back so a failed attempt never leaves
-        // a session that can only fail to log in from then on. A pairing that
-        // the phone already confirmed is untouched. The code itself is kept:
-        // it is the one on the worker's screen, and WhatsApp needs it to
-        // unwrap the key bundle when the phone enters it.
-        if (!isPairedCredentials(state.creds)) {
-          state.creds.me = undefined;
-          await saveCreds().catch(() => undefined);
-        }
-        void this.handlers.onClose?.({ statusCode, reason });
+        // The QR reference and the pairing code are deliberately kept here.
+        // They are what the worker is looking at, and WhatsApp needs the code
+        // to unwrap the key bundle when the phone finally enters it. Clearing
+        // them on a dropped socket is what made both flash and vanish.
+        // Stored credentials are left untouched for the same reason: a device
+        // WhatsApp already accepted must survive the reconnect.
+        void this.handlers.onClose?.(describeClose(statusCode, reason));
       }
     });
 
@@ -429,6 +420,7 @@ export function inboundText(message) {
   ).trim();
 }
 
+/** The linking vocabulary for a disconnect code. */
 export function closeReason(code) {
   if (code === DisconnectReason?.loggedOut || code === 401) return 'loggedOut';
   if (code === 440) return 'replaced';

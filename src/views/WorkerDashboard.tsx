@@ -37,6 +37,8 @@ type Account = {
   lastError: string;
   messagesSent: number;
   group?: number;
+  /** The last few steps of the link attempt, newest first. */
+  events?: { step: string; detail: string; at: string }[];
 };
 
 type Commission = {
@@ -247,6 +249,22 @@ export default function WorkerDashboard() {
     }
   };
 
+  const startOver = async () => {
+    if (!pending) return;
+    setRefreshing(true);
+    try {
+      const response = await fetch(`/api/worker/accounts/${pending.id}`, { method: 'POST' });
+      const payload = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(payload.error || 'Could not start the link again.');
+      toast.success('Starting a fresh link. A new code appears in a moment.');
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not start the link again.');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const copyCode = async (code: string) => {
     try {
       await navigator.clipboard.writeText(code);
@@ -289,6 +307,9 @@ export default function WorkerDashboard() {
     );
   }, [accounts, pendingId]);
   const shownCode = pending ? pending.pairingCode || rememberedCodes.current[pending.id] || '' : '';
+  // What WhatsApp answered last, in its own words, so a stuck link explains
+  // itself instead of only saying "it did not work".
+  const lastEvent = pending?.events?.[0] || null;
   const typedNumber = phone.replace(/\D/g, '');
   const linkNumber = pending?.linkPhone || typedNumber || pending?.phoneNumber || '';
 
@@ -439,6 +460,15 @@ export default function WorkerDashboard() {
               ) : (
                 <p className="mt-3 text-center text-xs text-default-500">Generating the QR code…</p>
               )}
+
+              <div className="mt-3 flex items-center gap-2 border-t border-default-200 pt-3">
+                <p className="min-w-0 flex-1 text-[11px] leading-snug text-default-400">
+                  {lastEvent ? lastEvent.detail : 'Waiting for WhatsApp…'}
+                </p>
+                <Button size="sm" variant="light" isLoading={refreshing} onPress={() => void startOver()}>
+                  Start over
+                </Button>
+              </div>
             </section>
           )}
 

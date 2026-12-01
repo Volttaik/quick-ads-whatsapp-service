@@ -1,4 +1,11 @@
-import { AccountSession, closeReason, forgetWaVersion, inboundText } from './session.mjs';
+import { AccountSession, forgetWaVersion, inboundText } from './session.mjs';
+import {
+  QR_LIFETIME_MS,
+  describeClose,
+  forgetsDevice,
+  journal,
+  retryDelay,
+} from './link.mjs';
 import { applyReceipt } from './ledger.mjs';
 import { ensureSchema } from './migrate.mjs';
 import { all, dayKey, isoNow, one, run, settings } from './db.mjs';
@@ -40,13 +47,14 @@ function log(...args) {
 }
 
 async function saveQr(accountId, qr) {
-  const expires = new Date(Date.now() + 60_000).toISOString();
+  const expires = new Date(Date.now() + QR_LIFETIME_MS).toISOString();
   await run(
     `UPDATE whatsapp_accounts
         SET status = 'qr', qr = ?, qr_expires_at = ?, last_error = '', updated_at = ?
-      WHERE id = ?`,
+      WHERE id = ? AND status <> 'connected'`,
     [qr, expires, isoNow(), accountId],
   );
+  await journal(accountId, 'qr issued', 'A new QR image is on the worker\u2019s screen.');
 }
 
 async function savePairingCode(accountId, code) {
@@ -54,10 +62,10 @@ async function savePairingCode(accountId, code) {
     `UPDATE whatsapp_accounts
         SET status = 'qr', pairing_code = ?, pairing_requested_at = ?, qr = '',
             qr_expires_at = NULL, last_error = '', updated_at = ?
-      WHERE id = ?`,
+      WHERE id = ? AND status <> 'connected'`,
     [String(code || '').toUpperCase().slice(0, 16), isoNow(), isoNow(), accountId],
   );
-  log(`account ${accountId} pairing code ready`);
+  await journal(accountId, 'code issued', `Pairing code ${code} is on the worker\u2019s screen.`);
 }
 
 async function saveOpen(accountId, userJid) {
@@ -90,70 +98,59 @@ async function saveOpen(accountId, userJid) {
   void sendPendingWelcome(accountId).catch((error) =>
     log('welcome message failed:', error?.message || error),
   );
-  log(`account ${accountId} connected as +${phone}`);
+  await journal(accountId, 'connected', `Linked as +${phone}.`);
 }
 
-/** How many times one account has dropped, so retries never spin. */
-const pairingFailures = new Map();
-
-async function saveClose(accountId, { statusCode, reason }) {
-  // WhatsApp refuses a retired client version with a bare 405 before the
-  // socket is usable, which no QR and no pairing code can follow. The cached
-  // version is dropped so the retry advertises whatever the web client uses
-  // now, and the worker sees a reason instead of a silent, endless link.
-  if (statusCode === 405) forgetWaVersion();
-  const detail =
-    statusCode === 405
-      ? 'WhatsApp refused the client version (405). Retrying with the current WhatsApp Web version.'
-      : String(reason || '');
+/**
+ * A dropped socket.
+ *
+ * The row the worker is looking at is never dismantled here: a QR image or a
+ * pairing code stays exactly where it is, the linked number stays visible, and
+ * only the status line changes. Only a device WhatsApp no longer trusts is
+ * forgotten, and even then the account is not deleted.
+ */
+async function saveClose(accountId, outcome) {
+  const detail = String(outcome?.detail || '').slice(0, 400);
+  if (outcome?.kind === 'refused') forgetWaVersion();
   const row = await one(
     'SELECT status, phone_number, pairing_method FROM whatsapp_accounts WHERE id = ?',
     [accountId],
   );
-  const kind = closeReason(statusCode);
   const wasLinked = Boolean(String(row?.phone_number || '').trim());
-  // A number that has not finished linking is never disconnected by a dropped
-  // socket. The worker is still looking at the code, so the row and the phone
-  // number stay exactly where they are. Only a device that was already linked
-  // and was then removed on the phone ends here.
-  const status =
-    kind === 'loggedOut'
-      ? wasLinked
-        ? 'disconnected'
-        : 'error'
-      : kind === 'replaced'
-        ? 'error'
-        : 'connecting';
-  // A pairing code survives a dropped socket: the same code is requested again
-  // on the next connection, so it never disappears from the worker's screen.
+  const forgotten = forgetsDevice(outcome?.kind);
+  const status = forgotten ? (wasLinked ? 'disconnected' : 'error') : 'connecting';
+
   await run(
     `UPDATE whatsapp_accounts
-        SET status = ?, qr = '', qr_expires_at = NULL,
-            pairing_code = CASE WHEN ? = 'disconnected' THEN '' ELSE pairing_code END,
-            last_error = ?, updated_at = ?
+        SET status = ?, last_error = ?, updated_at = ?
       WHERE id = ?`,
-    [status, status, detail.slice(0, 400), isoNow(), accountId],
+    [status, detail, isoNow(), accountId],
   );
   sessions.delete(accountId);
-  if (status === 'disconnected') {
-    // The phone removed this device. Those credentials can only fail to log
-    // in, and a new link needs a clean registration.
+
+  if (forgotten) {
+    // The phone removed this device (or another device took the session over).
+    // Those credentials can only fail to log in, so a new link starts clean.
     pairingFailures.delete(accountId);
     retryAfter.delete(accountId);
     await clearAuthState(accountId);
-    log(`account ${accountId} removed on the phone`);
+    await journal(accountId, outcome.kind, detail);
     return;
   }
+
   const failures = (pairingFailures.get(accountId) || 0) + 1;
   pairingFailures.set(accountId, failures);
-  // A connection WhatsApp terminates before it is usable is not helped by
-  // reconnecting a few seconds later: several attempts in a row would look
-  // like abuse and get the number throttled, so the retry backs off to a
-  // minute. The worker sees the reason and can start a fresh link.
-  const delay = Math.min(60_000, 8_000 * 2 ** Math.min(failures - 1, 3));
+  const delay = retryDelay(outcome, failures);
   retryAfter.set(accountId, Date.now() + delay);
-  log(`account ${accountId} closed (${statusCode ?? 'unknown'}): ${detail}`);
+  await journal(
+    accountId,
+    outcome?.kind === 'restart' ? 'reopening' : `closed (${outcome?.kind || 'retry'})`,
+    `${detail} Next attempt in ${Math.round(delay / 1000)}s.`,
+  );
 }
+
+/** How many times one account has dropped, so retries never spin. */
+const pairingFailures = new Map();
 
 const STOP = /^(stop|unsubscribe|opt ?out|cancel)$/i;
 const START = /^(start|subscribe|opt ?in|join)$/i;
@@ -271,7 +268,7 @@ async function handleInbound(session, account, message) {
 async function connectedAccounts() {
   return all(
     `SELECT w.id, w.worker_id, w.status, w.label, w.pairing_phone, w.pairing_method,
-            w.pairing_code, w.pairing_requested_at, w.dispatch_group
+            w.pairing_code, w.pairing_requested_at, w.dispatch_group, w.link_reset_at
        FROM whatsapp_accounts w JOIN users u ON u.id = w.worker_id
       WHERE w.status <> 'disconnected' AND u.suspended_at IS NULL
       ORDER BY w.created_at ASC, w.id ASC`,
@@ -529,6 +526,18 @@ async function syncSessions() {
   const active = new Set(accounts.map((account) => account.id));
 
   for (const account of accounts) {
+    // A stopped attempt is not retried by itself. Retrying would only hammer
+    // WhatsApp with credentials it has already refused, which is what got a
+    // number rate-limited. Only "Start over" (or asking for a new code) puts
+    // the account back into `connecting`.
+    if (account.status === 'error') {
+      const stopped = sessions.get(account.id);
+      if (stopped) {
+        await stopped.stop();
+        sessions.delete(account.id);
+      }
+      continue;
+    }
     const waiting = retryAfter.get(account.id);
     if (waiting && waiting > Date.now()) continue;
     const live = sessions.get(account.id);
@@ -540,6 +549,28 @@ async function syncSessions() {
       retryAfter.delete(account.id);
     }
     const current = sessions.get(account.id);
+    // "Start over" in the dashboard writes a new reset time. The live socket
+    // still holds the old credentials in memory, so it is dropped and the
+    // stored session forgotten; the next tick registers the device afresh and
+    // the worker gets a new QR image or a new pairing code.
+    if (current && account.link_reset_at && account.link_reset_at !== current.resetAt) {
+      await current.stop();
+      sessions.delete(account.id);
+      retryAfter.delete(account.id);
+      pairingFailures.delete(account.id);
+      directorySyncedAt.delete(account.id);
+      directoryRetryAt.delete(account.id);
+      await clearAuthState(account.id);
+      await run(
+        `UPDATE whatsapp_accounts
+            SET status = 'connecting', qr = '', qr_expires_at = NULL, pairing_code = '',
+                pairing_requested_at = NULL, last_error = '', updated_at = ?
+          WHERE id = ?`,
+        [isoNow(), account.id],
+      ).catch(() => undefined);
+      await journal(account.id, 'start over', 'The worker asked for a fresh link.');
+      continue;
+    }
     if (current) {
       // The database row is the single source of truth for the code and the
       // phone number, so the live session always sees the latest values.
@@ -559,7 +590,7 @@ async function syncSessions() {
       onPaired: async () => {
         // The phone accepted the code; WhatsApp is restarting the socket and
         // no new code may be requested from here on.
-        log(`account ${account.id} code accepted on the phone`);
+        await journal(account.id, 'code accepted', 'The phone confirmed the pairing code.');
         await run(
           `UPDATE whatsapp_accounts SET status = 'connecting', last_error = '', updated_at = ?
             WHERE id = ?`,
@@ -570,11 +601,13 @@ async function syncSessions() {
         saveHistory(account, payload).catch((error) =>
           log(`history sync failed for ${account.id}:`, error?.message || error),
         ),
-      onPairingError: (message) =>
-        run(
+      onPairingError: async (message) => {
+        await journal(account.id, 'code refused', String(message || ''));
+        await run(
           `UPDATE whatsapp_accounts SET last_error = ?, updated_at = ? WHERE id = ?`,
           [`Pairing code failed: ${message}`.slice(0, 400), isoNow(), account.id],
-        ).catch(() => undefined),
+        ).catch(() => undefined);
+      },
       onOpen: (jid) => saveOpen(account.id, jid),
       onClose: (info) => saveClose(account.id, info),
       onReceipt: async (id, level) => {
@@ -607,15 +640,19 @@ async function syncSessions() {
         );
       },
     });
+    session.resetAt = account.link_reset_at || '';
     sessions.set(account.id, session);
     retryAfter.delete(account.id);
+    await journal(account.id, 'opening', 'Opening a WhatsApp connection for this account.');
     try {
       await session.start();
     } catch (error) {
       sessions.delete(account.id);
       retryAfter.set(account.id, Date.now() + 30_000);
+      // Opening a socket failed locally; the account stays in `connecting` so
+      // it is tried again after the backoff above.
       await run(
-        `UPDATE whatsapp_accounts SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE whatsapp_accounts SET status = 'connecting', last_error = ?, updated_at = ? WHERE id = ?`,
         [String(error?.message || error).slice(0, 400), isoNow(), account.id],
       ).catch(() => undefined);
     }

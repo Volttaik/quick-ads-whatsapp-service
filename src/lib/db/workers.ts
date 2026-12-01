@@ -76,7 +76,9 @@ export function serializeAccount(row: AccountRow, includeQr = false): WorkerAcco
     phoneNumber: row.phone_number,
     status: row.status,
     method: row.pairing_method === 'pairing' ? 'pairing' : 'qr',
-    qr: includeQr && row.status === 'qr' ? row.qr : '',
+    // The image is kept while the socket reopens underneath it, so the panel
+    // never blanks between references. It is cleared once the link finishes.
+    qr: includeQr && row.status !== 'connected' ? row.qr : '',
     qrExpiresAt: includeQr ? row.qr_expires_at : null,
     pairingCode: includeQr && row.status !== 'connected' ? row.pairing_code : '',
     linkPhone: row.pairing_phone || '',
@@ -198,6 +200,37 @@ export async function refreshPairingCode(workerId: string, accountId: string) {
             last_error = '', updated_at = ?
       WHERE id = ?`,
     [isoNow(), accountId],
+  );
+  const fresh = await one<AccountRow>('SELECT * FROM whatsapp_accounts WHERE id = ?', [accountId]);
+  return serializeAccount(fresh!, true);
+}
+
+/**
+ * Starts a link again from scratch.
+ *
+ * A link attempt can end with credentials WhatsApp no longer accepts (the
+ * phone removed the device, an earlier attempt was abandoned, or the number was
+ * rate-limited). Nothing on the dashboard could recover from that, so the
+ * worker gets one clear action: start over. It stamps `link_reset_at`, and the
+ * runtime drops that session, forgets its stored credentials and registers the
+ * device afresh, producing a new QR image or a new pairing code.
+ */
+export async function resetWorkerLink(workerId: string, accountId: string) {
+  const row = await one<AccountRow>(
+    'SELECT * FROM whatsapp_accounts WHERE id = ? AND worker_id = ?',
+    [accountId, workerId],
+  );
+  if (!row) throw new ApiError(404, 'Account not found.');
+  if (row.status === 'connected') {
+    throw new ApiError(409, 'That WhatsApp account is already connected.');
+  }
+  const now = isoNow();
+  await run(
+    `UPDATE whatsapp_accounts
+        SET status = 'connecting', qr = '', qr_expires_at = NULL, pairing_code = '',
+            pairing_requested_at = NULL, last_error = '', link_reset_at = ?, updated_at = ?
+      WHERE id = ? AND worker_id = ?`,
+    [now, now, accountId, workerId],
   );
   const fresh = await one<AccountRow>('SELECT * FROM whatsapp_accounts WHERE id = ?', [accountId]);
   return serializeAccount(fresh!, true);

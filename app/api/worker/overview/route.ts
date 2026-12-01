@@ -58,14 +58,37 @@ export async function GET(_request: NextRequest) {
     // dashboard can tell the worker exactly how their phone is paced.
     const capacity = await fleetCapacity(settings.dispatchGroups);
 
+    // The last few steps of each link attempt, so a number that does not link
+    // shows what WhatsApp actually answered instead of just "it did not work".
+    const accountIds = accounts.map((account) => account.id);
+    const events = accountIds.length
+      ? await all<{ account_id: string; step: string; detail: string; created_at: string }>(
+          `SELECT account_id, step, detail, created_at FROM whatsapp_link_events
+            WHERE account_id IN (${accountIds.map(() => '?').join(',')})
+            ORDER BY created_at DESC LIMIT 60`,
+          accountIds,
+        )
+      : [];
+    const eventsByAccount = new Map<string, typeof events>();
+    for (const event of events) {
+      const list = eventsByAccount.get(event.account_id) || [];
+      if (list.length < 4) list.push(event);
+      eventsByAccount.set(event.account_id, list);
+    }
+
     const accountsWithQr = await Promise.all(
       accounts.map(async (account) => ({
         ...account,
         qrImage:
-          account.status === 'qr' && account.qr
+          account.status !== 'connected' && account.qr
             ? await QRCode.toDataURL(account.qr, { margin: 1, width: 320 }).catch(() => '')
             : '',
         qr: undefined,
+        events: (eventsByAccount.get(account.id) || []).map((event) => ({
+          step: event.step,
+          detail: event.detail,
+          at: event.created_at,
+        })),
       })),
     );
 
