@@ -1,4 +1,6 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import process from 'node:process';
 
 /**
@@ -11,6 +13,40 @@ import process from 'node:process';
  * ten times, with backoff) so a transient Baileys failure never takes the
  * website offline.
  */
+/**
+ * Downloads the cloud database into QUICK_ADS_DB_FILE the first time the
+ * container starts with an empty volume. Volumes are only mounted when the
+ * service starts (not during pre-deploy), so this is the one place a one-time
+ * copy can run and persist. Later redeploys see the file and skip it.
+ */
+function ensureLocalDatabase() {
+  const target = process.env.QUICK_ADS_DB_FILE?.trim();
+  if (!target) return;
+  const filePath = target.startsWith('file:') ? target.slice(5) : target;
+  const absolute = path.resolve(filePath);
+  if (existsSync(absolute)) return;
+
+  const remote = process.env.TURSO_DATABASE_URL?.trim();
+  if (!remote || remote.startsWith('file:')) {
+    console.log(`[start] no local database at ${absolute} and no cloud source configured; starting fresh.`);
+    return;
+  }
+
+  console.log(`[start] local database missing at ${absolute}; downloading from ${remote} before starting.`);
+  const result = spawnSync(
+    process.execPath,
+    ['scripts/localize-db.mjs', '--out', absolute, '--no-env'],
+    { stdio: 'inherit', env: process.env },
+  );
+  if (result.status !== 0) {
+    console.error('[start] database download failed; refusing to start with an empty database.');
+    process.exit(1);
+  }
+  console.log('[start] local database ready.');
+}
+
+ensureLocalDatabase();
+
 const port = process.env.PORT || '3000';
 const children = new Set();
 let shuttingDown = false;
