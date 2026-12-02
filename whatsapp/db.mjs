@@ -33,6 +33,18 @@ export const client = createClient({
     : process.env.TURSO_AUTH_TOKEN || undefined,
 });
 
+// The local file is shared with the web server; WAL + a busy timeout keep the
+// two processes from failing each other with SQLITE_BUSY.
+if (databaseUrlValue.startsWith('file:')) {
+  try {
+    await client.execute('PRAGMA busy_timeout = 10000');
+    await client.execute('PRAGMA journal_mode = WAL');
+    await client.execute('PRAGMA synchronous = NORMAL');
+  } catch {
+    // Best effort; the runtime still works on a rollback-journal database.
+  }
+}
+
 export async function all(sql, args = []) {
   const result = await client.execute({ sql, args });
   return result.rows.map((row) => ({ ...row }));

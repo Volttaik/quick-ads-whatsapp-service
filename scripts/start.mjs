@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { createClient } from '@libsql/client';
 
 /**
  * One Railway service, two processes: the Next.js website and the Baileys
@@ -19,12 +20,33 @@ import process from 'node:process';
  * service starts (not during pre-deploy), so this is the one place a one-time
  * copy can run and persist. Later redeploys see the file and skip it.
  */
-function ensureLocalDatabase() {
+/**
+ * Puts the local file in WAL mode with a busy timeout. Two processes (web and
+ * WhatsApp) share this file, and without WAL a writer briefly blocks readers
+ * with SQLITE_BUSY. Runs before either child process opens it.
+ */
+async function tuneLocalDatabase(filePath) {
+  const db = createClient({ url: `file:${filePath}` });
+  try {
+    await db.execute('PRAGMA busy_timeout = 10000');
+    await db.execute('PRAGMA journal_mode = WAL');
+    await db.execute('PRAGMA synchronous = NORMAL');
+  } catch (error) {
+    console.error('[start] could not tune the local database:', error?.message || error);
+  } finally {
+    await db.close?.();
+  }
+}
+
+async function ensureLocalDatabase() {
   const target = process.env.QUICK_ADS_DB_FILE?.trim();
   if (!target) return;
   const filePath = target.startsWith('file:') ? target.slice(5) : target;
   const absolute = path.resolve(filePath);
-  if (existsSync(absolute)) return;
+  if (existsSync(absolute)) {
+    await tuneLocalDatabase(absolute);
+    return;
+  }
 
   const remote = process.env.TURSO_DATABASE_URL?.trim();
   if (!remote || remote.startsWith('file:')) {
@@ -42,10 +64,11 @@ function ensureLocalDatabase() {
     console.error('[start] database download failed; refusing to start with an empty database.');
     process.exit(1);
   }
+  await tuneLocalDatabase(absolute);
   console.log('[start] local database ready.');
 }
 
-ensureLocalDatabase();
+await ensureLocalDatabase();
 
 const port = process.env.PORT || '3000';
 const children = new Set();

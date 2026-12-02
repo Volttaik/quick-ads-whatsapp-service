@@ -66,6 +66,18 @@ export function getDb(): Client {
 
 async function migrate() {
   const client = getDb();
+  // A local file is shared by the web server and the WhatsApp runtime. WAL
+  // lets them read while the other writes, and the busy timeout waits out a
+  // short write lock instead of failing with SQLITE_BUSY.
+  if (databaseUrl().startsWith('file:')) {
+    try {
+      await client.execute('PRAGMA busy_timeout = 10000');
+      await client.execute('PRAGMA journal_mode = WAL');
+      await client.execute('PRAGMA synchronous = NORMAL');
+    } catch {
+      // Best effort: the database still works without WAL, just less smoothly.
+    }
+  }
   await client.execute(`
     CREATE TABLE IF NOT EXISTS _migrations (
       id TEXT PRIMARY KEY,

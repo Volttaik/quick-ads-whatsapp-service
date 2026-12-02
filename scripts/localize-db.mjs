@@ -221,6 +221,11 @@ async function main() {
     // Foreign keys are created but not enforced during the copy; data is
     // inserted table by table, so parents may not exist yet.
     await dest.execute('PRAGMA foreign_keys = OFF');
+    // The finished file is shared by the web server and the WhatsApp runtime.
+    // WAL lets them read while the other writes and avoids SQLITE_BUSY.
+    await dest.execute('PRAGMA busy_timeout = 10000');
+    await dest.execute('PRAGMA journal_mode = WAL');
+    await dest.execute('PRAGMA synchronous = NORMAL');
 
     const schema = await copySchema(tx);
     log(`schema: created ${schema.created}/${schema.total} objects`);
