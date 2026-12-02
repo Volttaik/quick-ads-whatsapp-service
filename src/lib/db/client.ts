@@ -23,12 +23,29 @@ const CODE_MIGRATIONS: Array<{ id: string; run: (client: Client) => Promise<void
   { id: '019_public_ad_links_and_media.code', run: backfillPublicIds },
 ];
 
+/** A local SQLite file overrides Turso in every environment. */
+function localFileUrl() {
+  const configured = process.env.QUICK_ADS_DB_FILE?.trim();
+  if (!configured) return null;
+  if (configured.startsWith('file:')) return configured;
+  const absolute = path.resolve(configured);
+  mkdirSync(path.dirname(absolute), { recursive: true });
+  return `file:${absolute}`;
+}
+
 function databaseUrl() {
+  // Downloading the cloud database with `npm run db:localize` sets this so the
+  // platform runs entirely on local disk with no cloud write quota.
+  const local = localFileUrl();
+  if (local) return local;
+
   const configured = process.env.TURSO_DATABASE_URL?.trim();
   if (configured) return configured;
 
   if (process.env.NODE_ENV === 'production') {
-    throw new Error('TURSO_DATABASE_URL must be configured in production.');
+    throw new Error(
+      'Set QUICK_ADS_DB_FILE (local SQLite file) or TURSO_DATABASE_URL in production.',
+    );
   }
 
   const dataDirectory = path.join(process.cwd(), '.data');
@@ -41,7 +58,7 @@ export function getDb(): Client {
     const url = databaseUrl();
     state.client = createClient({
       url,
-      authToken: process.env.TURSO_AUTH_TOKEN || undefined,
+      authToken: url.startsWith('file:') ? undefined : process.env.TURSO_AUTH_TOKEN || undefined,
     });
   }
   return state.client;

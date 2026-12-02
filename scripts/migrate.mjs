@@ -2,13 +2,21 @@ import { createClient } from '@libsql/client';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
-const url = process.env.TURSO_DATABASE_URL;
+const local = process.env.QUICK_ADS_DB_FILE?.trim();
+const url = local
+  ? local.startsWith('file:')
+    ? local
+    : `file:${path.resolve(local)}`
+  : process.env.TURSO_DATABASE_URL;
 if (!url) {
-  console.error('TURSO_DATABASE_URL is required to run migrations.');
+  console.error('Set QUICK_ADS_DB_FILE (local file) or TURSO_DATABASE_URL to run migrations.');
   process.exit(1);
 }
 
-const client = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN || undefined });
+const client = createClient({
+  url,
+  authToken: url.startsWith('file:') ? undefined : process.env.TURSO_AUTH_TOKEN || undefined,
+});
 await client.execute(`
   CREATE TABLE IF NOT EXISTS _migrations (
     id TEXT PRIMARY KEY,

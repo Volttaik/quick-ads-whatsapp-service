@@ -8,6 +8,15 @@ import { createClient } from '@libsql/client';
  * advertisement and its delivery are never split across systems.
  */
 function databaseUrl() {
+  // A downloaded local file overrides Turso so the platform runs with no
+  // cloud write quota. Set by `npm run db:localize`.
+  const local = process.env.QUICK_ADS_DB_FILE?.trim();
+  if (local) {
+    if (local.startsWith('file:')) return local;
+    const absolute = path.resolve(local);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    return `file:${absolute}`;
+  }
   const configured = process.env.TURSO_DATABASE_URL?.trim();
   if (configured) return configured;
   const directory = path.join(process.cwd(), '.data');
@@ -15,9 +24,13 @@ function databaseUrl() {
   return `file:${path.join(directory, 'quick-ads.db')}`;
 }
 
+const databaseUrlValue = databaseUrl();
+
 export const client = createClient({
-  url: databaseUrl(),
-  authToken: process.env.TURSO_AUTH_TOKEN || undefined,
+  url: databaseUrlValue,
+  authToken: databaseUrlValue.startsWith('file:')
+    ? undefined
+    : process.env.TURSO_AUTH_TOKEN || undefined,
 });
 
 export async function all(sql, args = []) {
